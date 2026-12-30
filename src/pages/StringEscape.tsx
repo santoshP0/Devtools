@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyBtn from '../components/CopyBtn'
+import { escapeTransforms, type EscType } from '../lib/logic/escape'
 
 function SegControl({ options, value, onChange }: { options: string[]; value: string; onChange: (v: string) => void }) {
   return (
@@ -10,34 +11,6 @@ function SegControl({ options, value, onChange }: { options: string[]; value: st
       ))}
     </div>
   )
-}
-
-type EscType = 'JSON' | 'HTML' | 'URL' | 'RegEx' | 'SQL' | 'Unicode'
-const escapeTransforms: Record<EscType, { encode: (s: string) => string; decode: (s: string) => string }> = {
-  JSON: {
-    encode: s => JSON.stringify(s).slice(1,-1),
-    decode: s => { try { return JSON.parse('"' + s + '"') } catch { throw new Error('Invalid JSON string') } },
-  },
-  HTML: {
-    encode: s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;'),
-    decode: s => { const el = document.createElement('div'); el.innerHTML = s; return el.textContent || '' },
-  },
-  URL: {
-    encode: s => encodeURIComponent(s),
-    decode: s => { try { return decodeURIComponent(s) } catch { throw new Error('Invalid URL encoding') } },
-  },
-  RegEx: {
-    encode: s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-    decode: s => s.replace(/\\([.*+?^${}()|[\]\\])/g, '$1'),
-  },
-  SQL: {
-    encode: s => s.replace(/'/g,"''").replace(/\\/g,'\\\\'),
-    decode: s => s.replace(/''/g,"'").replace(/\\\\/g,'\\'),
-  },
-  Unicode: {
-    encode: s => [...s].map(c => c.codePointAt(0)! > 127 ? `\\u${c.codePointAt(0)!.toString(16).padStart(4,'0')}` : c).join(''),
-    decode: s => s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCodePoint(parseInt(h,16))),
-  },
 }
 
 export default function StringEscapePage() {

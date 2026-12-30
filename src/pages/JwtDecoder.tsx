@@ -1,11 +1,7 @@
 import { useState } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyButton from '../components/CopyButton'
-
-function b64decode(str: string) {
-  const padded = str.replace(/-/g, '+').replace(/_/g, '/').padEnd(str.length + (4 - str.length % 4) % 4, '=')
-  return JSON.parse(decodeURIComponent(atob(padded).split('').map(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')))
-}
+import { decodeJwt } from '../lib/logic/jwt'
 
 export default function JwtDecoder() {
   const [token, setToken] = useState('')
@@ -15,13 +11,7 @@ export default function JwtDecoder() {
   const decode = () => {
     setError('')
     setResult(null)
-    const parts = token.trim().split('.')
-    if (parts.length !== 3) { setError('Not a valid JWT — expected 3 parts separated by dots.'); return }
-    try {
-      setResult({ header: b64decode(parts[0]), payload: b64decode(parts[1]), signature: parts[2] })
-    } catch {
-      setError('Failed to decode JWT. Ensure it is a valid token.')
-    }
+    try { setResult(decodeJwt(token)) } catch (e) { setError((e as Error).message) }
   }
 
   const expiry = result?.payload && 'exp' in (result.payload as Record<string, unknown>)

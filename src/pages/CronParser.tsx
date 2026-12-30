@@ -1,48 +1,6 @@
 import { useState, useEffect } from 'react'
 import ToolLayout from '../components/ToolLayout'
-
-function parseCron(expr: string) {
-  const parts = expr.trim().split(/\s+/)
-  if (parts.length !== 5) throw new Error('Cron must have 5 fields: min hour day month weekday')
-  const [min, hour, dom, mon, dow] = parts
-  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
-  const DAYS   = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
-  const fmtField = (v: string, names: string[] | null, unit: string) => {
-    if (v === '*') return 'every ' + unit
-    if (v.startsWith('*/')) return `every ${v.slice(2)} ${unit}s`
-    if (v.includes('-')) { const [a,b] = v.split('-'); return `${names?.[+a]||a}–${names?.[+b]||b}` }
-    if (v.includes(',')) return v.split(',').map(x => names?.[+x] || x).join(', ')
-    return names?.[+v] || v
-  }
-  const lines = [
-    `Minute: ${fmtField(min, null, 'minute')}`,
-    `Hour: ${fmtField(hour, null, 'hour')}`,
-    `Day of month: ${fmtField(dom, null, 'day')}`,
-    `Month: ${fmtField(mon, MONTHS, 'month')}`,
-    `Day of week: ${fmtField(dow, DAYS, 'weekday')}`,
-  ]
-  return lines.join('\n')
-}
-
-function getNextRuns(expr: string, count = 8) {
-  const parts = expr.trim().split(/\s+/)
-  if (parts.length !== 5) return []
-  const [min, hour] = parts
-  const runs: Date[] = []
-  const now = new Date(); now.setSeconds(0,0)
-  const d = new Date(now)
-  for (let i=0; i<5000 && runs.length<count; i++) {
-    d.setMinutes(d.getMinutes()+1)
-    const mm = d.getMinutes(), hh = d.getHours()
-    
-    // Simplified match for demonstration matching the actual UI's logic
-    const minMatch = min==='*' || (min.startsWith('*/')&&mm%(+min.slice(2))===0) || min.split(',').map(Number).includes(mm)
-    const hrMatch  = hour==='*'|| (hour.startsWith('*/')&&hh%(+hour.slice(2))===0)|| hour.split(',').map(Number).includes(hh)
-    
-    if (minMatch && hrMatch) runs.push(new Date(d))
-  }
-  return runs
-}
+import { parseCron, getNextRuns } from '../lib/logic/cron'
 
 const PRESETS = [
   { label:'Every minute',        expr:'* * * * *'     },

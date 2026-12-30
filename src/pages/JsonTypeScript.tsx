@@ -4,40 +4,7 @@ import CopyBtn from '../components/CopyBtn'
 import { useNativeDrop } from '../hooks/useNativeDrop'
 import { useToast } from '../components/Toast'
 import { isJsonFile, isTextFile } from '../lib/fileValidation'
-
-function inferType(val: unknown, name: string): string {
-  if (val === null) return 'null'
-  if (typeof val === 'boolean') return 'boolean'
-  if (typeof val === 'number') return 'number'
-  if (typeof val === 'string') return 'string'
-  if (Array.isArray(val)) {
-    if (val.length === 0) return 'unknown[]'
-    const types = [...new Set(val.map(v => inferType(v, name)))]
-    return `${types.length === 1 ? types[0] : types.join(' | ')}[]`
-  }
-  if (typeof val === 'object') {
-    const iName = (name || 'Root').replace(/[^a-zA-Z0-9]/g,'').replace(/^\d/,'_$&')
-    return iName.charAt(0).toUpperCase() + iName.slice(1)
-  }
-  return 'unknown'
-}
-
-function buildInterfaces(val: unknown, name = 'Root', interfaces = new Map<string, string>()) {
-  if (typeof val !== 'object' || val === null || Array.isArray(val)) return
-  const iName = (name || 'Root').replace(/[^a-zA-Z0-9]/g,'').replace(/^\d/,'_$&')
-  const cap = iName.charAt(0).toUpperCase() + iName.slice(1)
-  if (interfaces.has(cap)) return
-  const fields: string[] = []
-  Object.entries(val as Record<string, unknown>).forEach(([k, v]) => {
-    const safeKey = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k) ? k : `"${k}"`
-    const t = inferType(v, k)
-    const optional = v === null || v === undefined ? '?' : ''
-    fields.push(`  ${safeKey}${optional}: ${t};`)
-    if (v && typeof v === 'object' && !Array.isArray(v)) buildInterfaces(v, k, interfaces)
-    if (Array.isArray(v)) v.forEach(item => { if (item && typeof item === 'object' && !Array.isArray(item)) buildInterfaces(item, k.replace(/s$/, ''), interfaces) })
-  })
-  interfaces.set(cap, `export interface ${cap} {\n${fields.join('\n')}\n}`)
-}
+import { jsonToTypescript } from '../lib/logic/jsonTypes'
 
 export default function JsonTypeScriptPage() {
   const SAMPLE = '{"user":{"id":1,"name":"Alice","email":"alice@example.com","active":true,"tags":["admin","user"],"address":{"city":"NYC","zip":"10001"}}}'
@@ -61,14 +28,7 @@ export default function JsonTypeScriptPage() {
   useEffect(() => {
     if (!input.trim()) { setOutput(''); setError(''); return }
     try {
-      const obj = JSON.parse(input)
-      const interfaces = new Map<string, string>()
-      const topName = (rootName || 'Root').replace(/[^a-zA-Z0-9]/g,'').replace(/^\d/,'_$&')
-      const cap = topName.charAt(0).toUpperCase() + topName.slice(1)
-      if (typeof obj === 'object' && !Array.isArray(obj)) buildInterfaces(obj, cap, interfaces)
-      else if (Array.isArray(obj) && obj[0] && typeof obj[0] === 'object') buildInterfaces(obj[0], cap, interfaces)
-      const all = [...interfaces.values()].reverse()
-      setOutput(all.join('\n\n') || `export type ${cap} = ${inferType(obj, cap)};`)
+      setOutput(jsonToTypescript(input, rootName))
       setError('')
     } catch (e: unknown) { setError(e instanceof Error ? e.message : String(e)); setOutput('') }
   }, [input, rootName])

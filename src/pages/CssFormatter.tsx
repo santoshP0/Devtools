@@ -1,32 +1,7 @@
 import { useState, useEffect } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyBtn from '../components/CopyBtn'
-
-function formatCSS(css: string): string {
-  let out = ''; let indent = 0
-  const tokens = css.replace(/\/\*[\s\S]*?\*\//g, '').split(/([\{\};])/).filter(t => t.trim())
-  tokens.forEach(token => {
-    const t = token.trim()
-    if (!t) return
-    if (t === '{') { out = out.trimEnd() + ' {\n'; indent++ }
-    else if (t === '}') { indent = Math.max(0, indent - 1); out += '  '.repeat(indent) + '}\n\n' }
-    else if (t === ';') { out = out.trimEnd() + ';\n' }
-    else { out += '  '.repeat(indent) + t }
-  })
-  return out.trim()
-}
-
-function minifyCSS(css: string): string {
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\{\s*/g, '{')
-    .replace(/\s*\}\s*/g, '}')
-    .replace(/\s*;\s*/g, ';')
-    .replace(/\s*:\s*/g, ':')
-    .replace(/\s*,\s*/g, ',')
-    .trim()
-}
+import { formatCSS, minifyCSS } from '../lib/logic/css'
 
 const SAMPLE_CSS = `/* Main layout */
 .container {

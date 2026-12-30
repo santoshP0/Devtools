@@ -22,7 +22,8 @@
         "fullscreen": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "visible": false
+        "visible": false,
+        "backgroundThrottling": "disabled"
       },
       {
         "label": "splashscreen",

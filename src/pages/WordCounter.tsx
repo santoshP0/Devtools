@@ -4,6 +4,7 @@ import CopyButton from '../components/CopyButton'
 import { useNativeDrop } from '../hooks/useNativeDrop'
 import { useToast } from '../components/Toast'
 import { isTextFile } from '../lib/fileValidation'
+import { textStats } from '../lib/logic/textStats'
 
 export default function WordCounter() {
   const [text, setText] = useState('')
@@ -20,16 +21,7 @@ export default function WordCounter() {
 
   useNativeDrop(items => { if (items[0]) loadFile(items[0].file) })
 
-  const stats = useMemo(() => {
-    const words = text.trim() === '' ? 0 : text.trim().split(/\s+/).length
-    const chars = text.length
-    const charsNoSpaces = text.replace(/\s/g, '').length
-    const sentences = text.trim() === '' ? 0 : (text.match(/[.!?]+/g) ?? []).length
-    const paragraphs = text.trim() === '' ? 0 : text.trim().split(/\n\s*\n/).filter(Boolean).length || (text.trim() ? 1 : 0)
-    const readingTime = Math.max(1, Math.ceil(words / 238))
-    const lines = text === '' ? 0 : text.split('\n').length
-    return { words, chars, charsNoSpaces, sentences, paragraphs, readingTime, lines }
-  }, [text])
+  const stats = useMemo(() => textStats(text), [text])
 
   const cards = [
     { label: 'Words', value: stats.words },

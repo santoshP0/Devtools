@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyButton from '../components/CopyButton'
+import { relativeTime } from '../lib/logic/time'
 
 function toLocal(ts: number) {
   const d = new Date(ts * 1000)
@@ -9,16 +10,6 @@ function toLocal(ts: number) {
 
 function toIso(ts: number) {
   return new Date(ts * 1000).toISOString()
-}
-
-function relativeTime(ts: number) {
-  const diff = Math.floor(Date.now() / 1000) - ts
-  const abs = Math.abs(diff)
-  const future = diff < 0
-  if (abs < 60) return `${abs}s ${future ? 'from now' : 'ago'}`
-  if (abs < 3600) return `${Math.floor(abs / 60)}m ${future ? 'from now' : 'ago'}`
-  if (abs < 86400) return `${Math.floor(abs / 3600)}h ${future ? 'from now' : 'ago'}`
-  return `${Math.floor(abs / 86400)}d ${future ? 'from now' : 'ago'}`
 }
 
 export default function UnixTimestamp() {

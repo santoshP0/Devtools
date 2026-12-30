@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyButton from '../components/CopyButton'
-import { XMLParser, XMLBuilder } from 'fast-xml-parser'
+import { jsonToXml, xmlToJson } from '../lib/logic/convert'
 import { useNativeDrop } from '../hooks/useNativeDrop'
 import { useToast } from '../components/Toast'
 import { isJsonFile, isTextFile } from '../lib/fileValidation'
@@ -24,35 +24,19 @@ export default function JsonXml() {
   }
   useNativeDrop(items => { if (items[0]) loadFile(items[0].file) })
 
-  const jsonToXml = () => {
+  const toXml = () => {
     setError('')
     try {
-      const obj = JSON.parse(json)
-      const builder = new XMLBuilder({ format: true, indentBy: '  ' })
-      // Arrays can't be XML tag names — wrap in <root><item> structure
-      const toSerialize = Array.isArray(obj) ? { root: { item: obj } } : { root: obj }
-      setXml(builder.build(toSerialize))
+      setXml(jsonToXml(JSON.parse(json)))
     } catch (e) {
       setError('JSON → XML: ' + (e as Error).message)
     }
   }
 
-  const xmlToJson = () => {
+  const toJson = () => {
     setError('')
     try {
-      const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' })
-      const result = parser.parse(xml)
-      const keys = Object.keys(result)
-      // Unwrap single root element
-      let inner: unknown = keys.length === 1 ? result[keys[0]] : result
-      // Unwrap { item: [...] } back to plain array (round-trip of JSON arrays)
-      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
-        const innerKeys = Object.keys(inner as object)
-        if (innerKeys.length === 1 && Array.isArray((inner as Record<string, unknown>)[innerKeys[0]])) {
-          inner = (inner as Record<string, unknown>)[innerKeys[0]]
-        }
-      }
-      setJson(JSON.stringify(inner, null, 2))
+      setJson(JSON.stringify(xmlToJson(xml), null, 2))
     } catch (e) {
       setError('XML → JSON: ' + (e as Error).message)
     }
@@ -97,8 +81,8 @@ export default function JsonXml() {
         </div>
 
         <div className="flex gap-3 justify-center">
-          <button onClick={jsonToXml} className="btn-primary">JSON → XML</button>
-          <button onClick={xmlToJson} className="btn-primary">XML → JSON</button>
+          <button onClick={toXml} className="btn-primary">JSON → XML</button>
+          <button onClick={toJson} className="btn-primary">XML → JSON</button>
         </div>
       </div>
     </ToolLayout>

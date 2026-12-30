@@ -1,41 +1,7 @@
 import { useState, useMemo } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyBtn from '../components/CopyBtn'
-
-interface Parsed { method: string; url: string; headers: Record<string,string>; body: string | null }
-
-function parseCurl(curl: string): Parsed | null {
-  try {
-    const s = curl.replace(/\\\n/g, ' ').replace(/\s+/g, ' ').trim()
-    if (!s.toLowerCase().startsWith('curl')) return null
-    const urlM = s.match(/['"]?(https?:\/\/[^\s'"]+)['"]?/)
-    const url = urlM ? urlM[1] : ''
-    const methodM = s.match(/-X\s+([A-Z]+)/i)
-    const method = methodM ? methodM[1].toUpperCase() : (s.includes('-d ') ? 'POST' : 'GET')
-    const headers: Record<string,string> = {}
-    const hRe = /-H\s+['"]([^'"]+)['"]/g; let hm
-    while ((hm = hRe.exec(s)) !== null) {
-      const [k,...rest] = hm[1].split(/:\s*/); if (k) headers[k.trim()] = rest.join(': ').trim()
-    }
-    const bodyM = s.match(/(?:-d|--data(?:-raw|-binary)?)\s+['"](.+?)['"](?:\s|$)/)
-    return { method, url, headers, body: bodyM ? bodyM[1] : null }
-  } catch { return null }
-}
-
-function toFetch(p: Parsed): string {
-  const hdrs = Object.entries(p.headers)
-  const hStr = hdrs.length ? `,\n  headers: {\n${hdrs.map(([k,v])=>`    "${k}": "${v}"`).join(',\n')}\n  }` : ''
-  const bStr = p.body ? `,\n  body: ${/^\s*[{[]/.test(p.body) ? `JSON.stringify(${p.body})` : `"${p.body}"`}` : ''
-  const methStr = p.method !== 'GET' ? `,\n  method: "${p.method}"` : ''
-  return `const response = await fetch("${p.url}", {${methStr}${hStr}${bStr}\n});\nconst data = await response.json();\nconsole.log(data);`
-}
-
-function toAxios(p: Parsed): string {
-  const hdrs = Object.entries(p.headers)
-  const hStr = hdrs.length ? `,\n  headers: {\n${hdrs.map(([k,v])=>`    "${k}": "${v}"`).join(',\n')}\n  }` : ''
-  const bStr = p.body ? `,\n  data: ${/^\s*[{[]/.test(p.body) ? p.body : `"${p.body}"`}` : ''
-  return `const response = await axios.${p.method.toLowerCase()}("${p.url}", {${hStr}${bStr}\n});\nconsole.log(response.data);`
-}
+import { parseCurl, toFetch, toAxios, type Parsed } from '../lib/logic/curl'
 
 const SAMPLE = `curl -X POST "https://api.example.com/users" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer mytoken123" \\\n  -d '{"name":"Alice","email":"alice@example.com"}'`
 

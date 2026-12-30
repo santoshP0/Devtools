@@ -213,16 +213,12 @@ pub async fn regex_execute(req: RegexReq) -> Result<RegexRes, String> {
     let mut total_matches = 0;
     let is_global = req.flags.contains('g');
 
-    for m in re.find_iter(&req.text) {
+    for caps in re.captures_iter(&req.text) {
+      let m = caps.get(0).expect("group 0 is the whole match");
       total_matches += 1;
       if matches.len() < limit {
         let (line, col) = get_line_col(m.start());
-        
-        let captures = if let Some(caps) = re.captures(&req.text[m.start()..m.end()]) {
-          caps.iter().skip(1).map(|c| c.map(|sub| sub.as_str().to_string())).collect()
-        } else {
-          Vec::new()
-        };
+        let captures = caps.iter().skip(1).map(|c| c.map(|sub| sub.as_str().to_string())).collect();
 
         matches.push(RegexMatch {
           start: m.start(),

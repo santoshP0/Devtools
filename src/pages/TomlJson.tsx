@@ -5,64 +5,7 @@ import { parse } from 'smol-toml'
 import { useNativeDrop } from '../hooks/useNativeDrop'
 import { useToast } from '../components/Toast'
 import { isTomlFile, isJsonFile } from '../lib/fileValidation'
-
-function jsonToToml(obj: unknown, indent = 0): string {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
-    throw new Error('Top-level value must be an object/table')
-  }
-
-  const lines: string[] = []
-  const record = obj as Record<string, unknown>
-
-  // Simple key-value pairs first (not nested objects or array-of-tables)
-  for (const [k, v] of Object.entries(record)) {
-    const key = /^[a-zA-Z0-9_-]+$/.test(k) ? k : JSON.stringify(k)
-    if (v === null) continue
-    if (typeof v === 'string') {
-      lines.push(`${key} = ${JSON.stringify(v)}`)
-    } else if (typeof v === 'number' || typeof v === 'boolean') {
-      lines.push(`${key} = ${v}`)
-    } else if (Array.isArray(v) && (v.length === 0 || typeof v[0] !== 'object')) {
-      lines.push(`${key} = [${v.map(x => typeof x === 'string' ? JSON.stringify(x) : String(x)).join(', ')}]`)
-    }
-  }
-
-  // Nested tables
-  for (const [k, v] of Object.entries(record)) {
-    if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
-      const key = /^[a-zA-Z0-9_-]+$/.test(k) ? k : JSON.stringify(k)
-      lines.push('')
-      lines.push(`[${key}]`)
-      const nested = v as Record<string, unknown>
-      for (const [nk, nv] of Object.entries(nested)) {
-        const nKey = /^[a-zA-Z0-9_-]+$/.test(nk) ? nk : JSON.stringify(nk)
-        if (typeof nv === 'string') lines.push(`${nKey} = ${JSON.stringify(nv)}`)
-        else if (typeof nv === 'number' || typeof nv === 'boolean') lines.push(`${nKey} = ${nv}`)
-        else if (Array.isArray(nv) && (nv.length === 0 || typeof nv[0] !== 'object')) {
-          lines.push(`${nKey} = [${nv.map(x => typeof x === 'string' ? JSON.stringify(x) : String(x)).join(', ')}]`)
-        }
-      }
-    }
-  }
-
-  // Array of tables
-  for (const [k, v] of Object.entries(record)) {
-    if (Array.isArray(v) && v.length > 0 && typeof v[0] === 'object' && v[0] !== null) {
-      const key = /^[a-zA-Z0-9_-]+$/.test(k) ? k : JSON.stringify(k)
-      for (const item of v) {
-        lines.push('')
-        lines.push(`[[${key}]]`)
-        for (const [ik, iv] of Object.entries(item as Record<string, unknown>)) {
-          const iKey = /^[a-zA-Z0-9_-]+$/.test(ik) ? ik : JSON.stringify(ik)
-          if (typeof iv === 'string') lines.push(`${iKey} = ${JSON.stringify(iv)}`)
-          else if (typeof iv === 'number' || typeof iv === 'boolean') lines.push(`${iKey} = ${iv}`)
-        }
-      }
-    }
-  }
-
-  return lines.join('\n').trim()
-}
+import { jsonToToml } from '../lib/logic/convert'
 
 const SAMPLE_TOML = `[package]
 name = "devtoolbox"

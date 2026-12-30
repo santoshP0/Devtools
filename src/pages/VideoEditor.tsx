@@ -1,27 +1,42 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import { invoke, isTauri, convertFileSrc } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { useToast } from '../components/Toast'
-import { useNativeDrop } from '../hooks/useNativeDrop'
+import { svgToPng } from '../lib/svgToPng'
+import { saveFile } from '../lib/saveFile'
+import { takeForRoute } from '../lib/openWith'
+import { parseSubtitles, decodeSubtitleBytes, toSrt, cueAt, type Cue } from '../lib/subtitles'
+import { FORMATS, canvasFor, reframe } from '../lib/reframe'
+import SubtitleCues from '../components/SubtitleCues'
 import {
   Scissors, Copy, Trash2, SkipBack, SkipForward, Play, Pause, ChevronLeft, ChevronRight,
   Undo2, Redo2, ZoomIn, ZoomOut, Maximize2,
   Type, Square, Droplets, Upload, ChevronUp, ChevronDown, Circle, Minus, ArrowRight,
-  AudioLines,
+  AudioLines, Captions,
 } from 'lucide-react'
 
 const RELEASES_URL = 'https://github.com/santoshP0/Devtools/releases/latest'
 const VIDEO_EXTS = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v']
 const IMG_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']
+const AUDIO_EXTS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus']
+const SUB_EXTS = ['srt', 'vtt']
 const MAX_LAYERS = 10
+const extOf = (s: string) => s.split('.').pop()?.toLowerCase() || ''
+const nameOf = (p: string) => p.split(/[/\\]/).pop() || 'media'
 const SNAP = 0.12
 const MIN_PPS = 24
 const MAX_PPS = 400
 const ROW_H = 40   // timeline track row: 34 block + 6 margin
 
-type Kind = 'video' | 'image' | 'text' | 'box' | 'blur' | 'circle' | 'line' | 'arrow' | 'audio'
+type Kind = 'video' | 'image' | 'text' | 'box' | 'blur' | 'circle' | 'line' | 'arrow' | 'audio' | 'subtitle'
 const SHAPES: Kind[] = ['circle', 'line', 'arrow']
+
+type Fit = 'blur' | 'contain' | 'cover'
+type SubStyle = 'outline' | 'box' | 'none'
+type Proj = { w: number; h: number; fps: number }
+// layers that play a source: they have an in-point and can't outrun its length
+const isTimed = (k: Kind) => k === 'video' || k === 'audio' || k === 'subtitle'
 
 type Item = {
   id: string
@@ -44,10 +59,36 @@ type Item = {
   strength?: number
   volume?: number
   mute?: boolean
+  srcW?: number         // natural size of a video clip
+  srcH?: number
+  fit?: Fit             // how a clip fills a box of another shape
+  fx?: number           // which part a 'cover' crop keeps, 0..1
+  fy?: number
+  cues?: Cue[]          // subtitle layer: times count from the layer's own start
+  subStyle?: SubStyle
   srcId?: string        // audio layer -> the clip it was detached from
 }
 
+// a clip whose shape already matches its box needs no bars and no blur
+const fitOf = (i: Item, proj: Proj): Fit => {
+  if (!i.srcW || !i.srcH) return i.fit ?? 'blur'
+  const box = (i.w * proj.w) / (i.h * proj.h), src = i.srcW / i.srcH
+  return Math.abs(box / src - 1) < 0.01 ? 'cover' : i.fit ?? 'blur'
+}
+// text grows away from the nearest edge of the frame
+const subAlign = (i: Item) => {
+  const c = i.y + i.h / 2
+  return c < 1 / 3 ? 'top' : c > 2 / 3 ? 'bottom' : 'middle'
+}
+const SUB_JUSTIFY = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
+// must match build_ass in src-tauri/src/lib.rs
+const subCss = (i: Item, px: number): React.CSSProperties =>
+  i.subStyle === 'box' ? { background: '#000', padding: `0 ${px * 0.2}px`, boxShadow: `0 0 0 ${px * 0.2}px #000`, WebkitBoxDecorationBreak: 'clone', boxDecorationBreak: 'clone' }
+    : i.subStyle === 'none' ? {}
+      : { WebkitTextStroke: `${px * 0.12}px #000`, paintOrder: 'stroke fill' }
+
 const uid = () => Math.random().toString(36).slice(2, 9)
+const evenPx = (n: number) => clampN(Math.round(n / 2) * 2, 16, 4320)
 const clampN = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 // re-pack tracks to contiguous 0..k-1 (preserving order) so there are never gaps
 const normalizeTracks = (arr: Item[]): Item[] => {
@@ -57,8 +98,8 @@ const normalizeTracks = (arr: Item[]): Item[] => {
 }
 const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${String(Math.floor((s % 1) * 100)).padStart(2, '0')}`
 
-const KIND_COLOR: Record<Kind, string> = { video: '#3b82f6', image: '#a855f7', text: '#22c55e', box: '#f97316', blur: '#06b6d4', circle: '#ec4899', line: '#eab308', arrow: '#14b8a6', audio: '#8b5cf6' }
-const KIND_LABEL: Record<Kind, string> = { video: 'Clip', image: 'Image', text: 'Text', box: 'Box', blur: 'Blur', circle: 'Circle', line: 'Line', arrow: 'Arrow', audio: 'Audio' }
+const KIND_COLOR: Record<Kind, string> = { video: '#3b82f6', image: '#a855f7', text: '#22c55e', box: '#f97316', blur: '#06b6d4', circle: '#ec4899', line: '#eab308', arrow: '#14b8a6', audio: '#8b5cf6', subtitle: '#f43f5e' }
+const KIND_LABEL: Record<Kind, string> = { video: 'Clip', image: 'Image', text: 'Text', box: 'Box', blur: 'Blur', circle: 'Circle', line: 'Line', arrow: 'Arrow', audio: 'Audio', subtitle: 'Subtitles' }
 
 // shape as SVG (stretched to the layer box) — same markup previews and, once
 // rasterized, becomes the export overlay so preview matches output.
@@ -69,21 +110,7 @@ function shapeSvg(kind: Kind, rawColor: string): string {
     : `<rect x="0" y="40" width="68" height="20" fill="${color}"/><polygon points="60,18 100,50 60,82" fill="${color}"/>`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">${body}</svg>`
 }
-function svgToPng(svg: string, w: number, h: number): Promise<string> {
-  return new Promise((res, rej) => {
-    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
-    const img = new Image()
-    img.onload = () => {
-      const c = document.createElement('canvas'); c.width = Math.max(2, w); c.height = Math.max(2, h)
-      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-      URL.revokeObjectURL(url)
-      res(c.toDataURL('image/png').split(',')[1])
-    }
-    img.onerror = e => { URL.revokeObjectURL(url); rej(e) }
-    img.src = url
-  })
-}
-type MediaAsset = { id: string; kind: 'video' | 'image'; name: string; src: string; url: string; thumb?: string }
+type MediaAsset = { id: string; kind: 'video' | 'image' | 'audio'; name: string; src: string; url: string; thumb?: string }
 
 function probeVideo(url: string): Promise<{ w: number; h: number; dur: number }> {
   return new Promise(res => {
@@ -95,6 +122,16 @@ function probeVideo(url: string): Promise<{ w: number; h: number; dur: number }>
     v.onloadedmetadata = () => { clearTimeout(timer); finish({ w: v.videoWidth || 1280, h: v.videoHeight || 720, dur: v.duration || 5 }) }
     v.onerror = () => { clearTimeout(timer); finish({ w: 1280, h: 720, dur: 5 }) }
     v.src = url
+  })
+}
+function probeAudio(url: string): Promise<number> {
+  return new Promise(res => {
+    const a = new Audio()
+    const timer = setTimeout(() => res(5), 4000)
+    a.preload = 'metadata'
+    a.onloadedmetadata = () => { clearTimeout(timer); res(Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 5) }
+    a.onerror = () => { clearTimeout(timer); res(0) }   // unreadable
+    a.src = url
   })
 }
 function probeImage(url: string): Promise<{ w: number; h: number }> {
@@ -150,7 +187,7 @@ export default function VideoEditor() {
           <h2 style={{ fontSize: 20, marginBottom: 10 }}>Available in the desktop app</h2>
           <p style={{ fontSize: 14, color: 'var(--text-dim)', lineHeight: 1.7, marginBottom: 20 }}>
             A simple timeline editor — trim, split, join clips, stack up to {MAX_LAYERS} layers,
-            add boxes, text and blur, then export with bundled FFmpeg. No upload, no setup.
+            add boxes, text, blur and subtitles, then export with bundled FFmpeg. No upload, no setup.
           </p>
           <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn-primary" style={{ display: 'inline-block', padding: '10px 24px' }}>
             ⬇ Download Desktop App
@@ -162,18 +199,20 @@ export default function VideoEditor() {
   return <Editor />
 }
 
+type Snap = { items: Item[]; proj: Proj }
+
 function Editor() {
   const [items, setItems] = useState<Item[]>([])
   const [selId, setSelId] = useState<string | null>(null)
-  const [proj, setProj] = useState({ w: 1280, h: 720, fps: 30 })
+  const [proj, setProj] = useState<Proj>({ w: 1280, h: 720, fps: 30 })
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; log: string; path: string } | null>(null)
   const [box, setBox] = useState({ w: 640, h: 360 })
   const [pps, setPps] = useState(100)
-  const [undoStack, setUndoStack] = useState<Item[][]>([])
-  const [redoStack, setRedoStack] = useState<Item[][]>([])
+  const [undoStack, setUndoStack] = useState<Snap[]>([])
+  const [redoStack, setRedoStack] = useState<Snap[]>([])
   const [dragOver, setDragOver] = useState(false)
   const [media, setMedia] = useState<MediaAsset[]>([])
   const [scrubbing, setScrubbing] = useState(false)
@@ -188,6 +227,8 @@ function Editor() {
   const sel = items.find(i => i.id === selId) || null
 
   const timeRef = useRef(0)
+  const formatPicked = useRef(false)
+  const playingRef = useRef(false); playingRef.current = playing
   const rafRef = useRef(0)
   const ppsRef = useRef(pps); ppsRef.current = pps
   const stageRef = useRef<HTMLDivElement>(null)
@@ -203,6 +244,9 @@ function Editor() {
   const scrubBubbleRef = useRef<HTMLDivElement>(null)               // scrub time bubble (updated imperatively during scrub)
   const clipRef = useRef<Item | null>(null)   // copy/paste buffer
   const itemsRef = useRef(items); itemsRef.current = items
+  const projRef = useRef(proj); projRef.current = proj
+  const undoRef = useRef(undoStack); undoRef.current = undoStack
+  const redoRef = useRef(redoStack); redoRef.current = redoStack
   const durRef = useRef(duration); durRef.current = duration
   const laneCountRef = useRef(laneCount); laneCountRef.current = laneCount
 
@@ -218,7 +262,7 @@ function Editor() {
   // real file paths through this event instead. Paths are absolute (ffmpeg-ready).
   useEffect(() => {
     let un: (() => void) | undefined
-    const ext = (s: string) => s.split('.').pop()?.toLowerCase() || ''
+    let disposed = false
     import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => {
       getCurrentWebview().onDragDropEvent(ev => {
         const p = ev.payload as { type: string; paths?: string[]; position?: { x: number; y: number } }
@@ -227,14 +271,12 @@ function Editor() {
         else if (p.type === 'drop') {
           setDragOver(false)
           const paths = p.paths || []
-          const vids = paths.filter(x => VIDEO_EXTS.includes(ext(x)))
-          const imgs = paths.filter(x => IMG_EXTS.includes(ext(x)))
           const dpr = window.devicePixelRatio || 1
           const cx = (p.position?.x ?? 0) / dpr, cy = (p.position?.y ?? 0) / dpr
           // dropped onto the MEDIA panel → import into the bin only
           const mp = mediaPanelRef.current?.getBoundingClientRect()
           if (mp && cy >= mp.top && cy <= mp.bottom && cx >= mp.left && cx <= mp.right) {
-            importToBin([...vids, ...imgs]); return
+            importToBin(paths); return
           }
           // dropped onto the timeline → place at that lane + time
           const area = tracksAreaRef.current?.getBoundingClientRect()
@@ -246,32 +288,38 @@ function Editor() {
             const at = Math.max(0, (cx - area.left) / ppsRef.current)
             place = { track, at }
           }
-          if (vids.length) addVideoPaths(vids, place)
-          if (imgs.length) addImagePaths(imgs, place)
+          importPaths(paths, place)
         }
-      }).then(f => { un = f })
+      }).then(f => { if (disposed) f(); else un = f })
     })
-    return () => { if (un) un() }
+    return () => { disposed = true; un?.() }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── history ──
+  const current = (): Snap => ({ items: itemsRef.current.map(i => ({ ...i })), proj: projRef.current })
   const snapshot = useCallback(() => {
-    setUndoStack(s => [...s.slice(-49), itemsRef.current.map(i => ({ ...i }))])
+    const now = current()   // taken now: an updater runs later, after the change
+    setUndoStack(s => [...s.slice(-49), now])
     setRedoStack([])
   }, [])
-  const undo = () => setUndoStack(s => {
-    if (!s.length) return s
-    setRedoStack(r => [...r, itemsRef.current.map(i => ({ ...i }))])
-    setItems(s[s.length - 1]); setSelId(null)
-    return s.slice(0, -1)
-  })
-  const redo = () => setRedoStack(r => {
-    if (!r.length) return r
-    setUndoStack(u => [...u, itemsRef.current.map(i => ({ ...i }))])
-    setItems(r[r.length - 1])
-    return r.slice(0, -1)
-  })
+  const restore = (to: Snap) => { commit(to.items, to.proj); setSelId(null) }
+  const undo = () => {
+    const s = undoRef.current
+    if (!s.length) return
+    setRedoStack([...redoRef.current, current()]); setUndoStack(s.slice(0, -1)); restore(s[s.length - 1])
+  }
+  const redo = () => {
+    const s = redoRef.current
+    if (!s.length) return
+    setUndoStack([...undoRef.current, current()]); setRedoStack(s.slice(0, -1)); restore(s[s.length - 1])
+  }
 
+  // Update the timeline and the refs together, so back-to-back imports each see
+  // what the previous one added instead of waiting for a render.
+  const commit = (next: Item[], canvas: Proj = projRef.current) => {
+    itemsRef.current = next; projRef.current = canvas
+    setItems(next); setProj(canvas)
+  }
   const patch = (id: string, p: Partial<Item>) => setItems(xs => xs.map(i => i.id === id ? { ...i, ...p } : i))
 
   // ── playback ──
@@ -279,13 +327,13 @@ function Editor() {
     for (const it of itemsRef.current) {
       if (it.kind !== 'video' && it.kind !== 'audio') continue
       const el = videoEls.current.get(it.id)
-      if (el instanceof HTMLAudioElement) el.volume = clampN(it.volume ?? 1, 0, 1)
       if (!el) continue
+      el.volume = clampN(it.volume ?? 1, 0, 1)   // elements cap at 100%; export goes higher
       const active = t >= it.tStart && t < it.tEnd
       if (!active) { if (!el.paused) el.pause(); continue }
       const want = it.inPoint + (t - it.tStart)
       if (isPlaying) {
-        if (el.paused) el.play().catch(() => {})
+        if (el.paused) el.play().then(() => { if (!playingRef.current) el.pause() }).catch(() => {})
         if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want
       } else {
         if (!el.paused) el.pause()
@@ -294,16 +342,34 @@ function Editor() {
     }
   }, [])
 
+  // the blurred backdrop is a tiny canvas of the clip's current frame, scaled up
+  const paintBackdrop = useCallback((id: string) => {
+    const v = videoEls.current.get(id), c = layerEls.current.get(id)?.querySelector<HTMLCanvasElement>('canvas')
+    if (!c || !(v instanceof HTMLVideoElement) || !v.videoWidth) return
+    const k = Math.max(c.width / v.videoWidth, c.height / v.videoHeight)
+    const w = v.videoWidth * k, h = v.videoHeight * k
+    c.getContext('2d')!.drawImage(v, (c.width - w) / 2, (c.height - h) / 2, w, h)
+  }, [])
+
   // paint a frame imperatively (no React state) — layer show/hide + time readout.
   // Lets the rAF playback loop run without re-rendering the whole editor each tick.
   const paintFrame = useCallback((t: number) => {
     for (const it of itemsRef.current) {
       if (it.kind === 'audio') continue
       const el = layerEls.current.get(it.id)
-      if (el) el.style.display = (t >= it.tStart && t < it.tEnd) ? 'block' : 'none'
+      if (!el) continue
+      const on = t >= it.tStart && t < it.tEnd
+      el.style.display = on ? 'block' : 'none'
+      if (on && it.kind === 'video') paintBackdrop(it.id)
+      if (it.kind === 'subtitle') {
+        const span = el.querySelector('[data-cue]'), text = on ? cueAt(it.cues ?? [], it.inPoint + t - it.tStart) : ''
+        if (span && span.textContent !== text) span.textContent = text
+      }
     }
     if (timeReadRef.current) timeReadRef.current.textContent = `${fmtTime(t)} / ${fmtTime(durRef.current)}`
-  }, [])
+  }, [paintBackdrop])
+  // React leaves cue text and backdrops alone, so repaint them after it renders
+  useLayoutEffect(() => { paintFrame(timeRef.current) }, [items, proj, box, time, paintFrame])
 
   const seek = useCallback((t: number) => {
     const c = clampN(t, 0, durRef.current)
@@ -335,8 +401,13 @@ function Editor() {
       rafRef.current = requestAnimationFrame(tick)
     }
     rafRef.current = requestAnimationFrame(tick)
-    // on pause, sync React state to where playback actually stopped
-    return () => { cancelAnimationFrame(rafRef.current); setTime(timeRef.current) }
+    // on pause, stop the media itself (cancelling the loop alone leaves it
+    // running) and sync React state to where playback actually stopped
+    return () => {
+      cancelAnimationFrame(rafRef.current)
+      syncVideos(timeRef.current, false)
+      setTime(timeRef.current)
+    }
   }, [playing, syncVideos, paintFrame])
 
   useEffect(() => {
@@ -356,7 +427,7 @@ function Editor() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const topTrack = () => (items.length ? Math.max(...items.map(i => i.track)) + 1 : 0)
+  const topTrack = () => (itemsRef.current.length ? Math.max(...itemsRef.current.map(i => i.track)) + 1 : 0)
 
   // filmstrip for a clip's timeline block — generated natively, patched in async
   const makeStrip = (id: string, src: string, dur: number) => {
@@ -377,20 +448,24 @@ function Editor() {
     const dur0 = Math.max(1, ...cur.map(i => i.tEnd))
     let cursor = place ? place.at : (cur.length === 0 ? 0 : dur0)
     const track = place ? place.track : 0
-    let first = cur.length === 0
+    // keep a format the user already picked; otherwise take the first clip's
+    let first = !cur.some(i => i.kind === 'video') && !formatPicked.current
+    let firstProj: Proj | null = null
     const add: Item[] = []
     for (const p of paths) {
       if (cur.length + add.length >= MAX_LAYERS) break
       const url = isTauri() ? convertFileSrc(p) : p
       const meta = await probeVideo(url)
-      if (first) { setProj({ w: meta.w, h: meta.h, fps: 30 }); first = false }
+      if (first) { firstProj = { w: evenPx(meta.w), h: evenPx(meta.h), fps: 30 }; first = false }
       const itemId = uid()
-      add.push({ id: itemId, kind: 'video', name: p.split(/[/\\]/).pop() || 'clip', track, src: p, url, thumb: '', inPoint: 0, clipDur: meta.dur, tStart: cursor, tEnd: cursor + meta.dur, x: 0, y: 0, w: 1, h: 1, opacity: 1, volume: 1, mute: false })
+      add.push({ id: itemId, kind: 'video', name: p.split(/[/\\]/).pop() || 'clip', track, src: p, url, thumb: '', inPoint: 0, clipDur: meta.dur, tStart: cursor, tEnd: cursor + meta.dur, x: 0, y: 0, w: 1, h: 1, opacity: 1, volume: 1, mute: false, srcW: meta.w, srcH: meta.h, fit: 'blur', fx: 0.5, fy: 0.5 })
       grabThumb(url).then(t => { if (t) patch(itemId, { thumb: t }) }).catch(() => {})
       cursor += meta.dur
     }
     if (!add.length) return
-    snapshot(); setItems(xs => normalizeTracks([...xs, ...add])); setSelId(add[add.length - 1].id)
+    snapshot()
+    const base = firstProj ? reframe(itemsRef.current, projRef.current, firstProj) : itemsRef.current
+    commit(normalizeTracks([...base, ...add]), firstProj ?? undefined); setSelId(add[add.length - 1].id)
     add.forEach(it => makeStrip(it.id, it.src!, it.clipDur))
     addMedia(add.map(it => ({ id: it.id, kind: 'video', name: it.name, src: it.src!, url: it.url!, thumb: it.thumb })))
   }
@@ -407,46 +482,75 @@ function Editor() {
       const url = isTauri() ? convertFileSrc(p) : p
       const meta = await probeImage(url)
       const arI = meta.w / meta.h
-      const w = 0.4, h = clampN(0.4 / arI * (proj.w / proj.h), 0.05, 1)
+      const w = 0.4, h = clampN(0.4 / arI * (projRef.current.w / projRef.current.h), 0.05, 1)
       const off = add.length * 0.04
       add.push({ id: uid(), kind: 'image', name: p.split(/[/\\]/).pop() || 'image', track: baseTrack + add.length, src: p, url, thumb: url, inPoint: 0, clipDur: 0, tStart: at, tEnd: end, x: 0.3 + off, y: 0.3 + off, w, h, opacity: 1 })
     }
     if (!add.length) return
-    snapshot(); setItems(xs => normalizeTracks([...xs, ...add])); setSelId(add[add.length - 1].id)
+    snapshot(); commit(normalizeTracks([...itemsRef.current, ...add])); setSelId(add[add.length - 1].id)
     addMedia(add.map(it => ({ id: it.id, kind: 'image', name: it.name, src: it.src!, url: it.url!, thumb: it.thumb })))
   }
-  // one importer for both video + image (dialog); drops share the same paths
+  // sound and subtitles last as long as the picture by default, so a long song
+  // doesn't add minutes of black; drag the right edge to extend them
+  const lengthFor = (at: number, len: number) => {
+    const picture = Math.max(0, ...itemsRef.current.filter(i => i.kind === 'video').map(i => i.tEnd))
+    return picture > at + 0.1 ? Math.min(len, picture - at) : len
+  }
+  const pushItem = (it: Item) => {
+    if (itemsRef.current.length >= MAX_LAYERS) { toast.show(`Layer limit reached (${MAX_LAYERS})`); return false }
+    snapshot(); commit(normalizeTracks([...itemsRef.current, it])); setSelId(it.id)
+    return true
+  }
+  const addAudioPath = async (p: string, place?: Place) => {
+    const url = convertFileSrc(p), dur = await probeAudio(url)
+    if (!dur) { toast.show(`Could not read ${nameOf(p)}`); return }
+    const at = place?.at ?? 0, id = uid()
+    const ok = pushItem({ id, kind: 'audio', name: nameOf(p), track: place?.track ?? topTrack(), src: p, url, inPoint: 0, clipDur: dur, tStart: at, tEnd: at + lengthFor(at, dur), x: 0, y: 0, w: 1, h: 1, opacity: 1, volume: 1, mute: false })
+    if (ok) addMedia([{ id, kind: 'audio', name: nameOf(p), src: p, url }])
+  }
+  const addSubtitles = (cues: Cue[], name: string, place?: Place) => {
+    const { w, h } = projRef.current
+    const at = place?.at ?? 0, dur = Math.max(...cues.map(c => c.end))
+    pushItem({ id: uid(), kind: 'subtitle', name, track: place?.track ?? topTrack(), cues, inPoint: 0, clipDur: dur, tStart: at, tEnd: at + lengthFor(at, dur), x: 0.05, y: 0.76, w: 0.9, h: 0.2, opacity: 1, size: Math.round(Math.min(w, h) * 0.055), color: '#ffffff', subStyle: 'outline' })
+  }
+  const addSubtitlePath = async (p: string, place?: Place) => {
+    const cues = parseSubtitles(decodeSubtitleBytes(await invoke<ArrayBuffer>('read_file', { path: p })))
+    if (!cues.length) { toast.show(`No subtitles found in ${nameOf(p)}`); return }
+    addSubtitles(cues, nameOf(p), place)
+  }
+  // Every way in (dialog, drop, downloader) comes through here.
+  const importPaths = async (paths: string[], place?: Place) => {
+    const pick = (exts: string[]) => paths.filter(p => exts.includes(extOf(p)))
+    const vids = pick(VIDEO_EXTS), imgs = pick(IMG_EXTS), known = [...VIDEO_EXTS, ...IMG_EXTS, ...AUDIO_EXTS, ...SUB_EXTS]
+    try {
+      if (vids.length) await addVideoPaths(vids, place)
+      if (imgs.length) await addImagePaths(imgs, place)
+      const only = vids.length + imgs.length === 0 ? place : undefined
+      for (const p of pick(AUDIO_EXTS)) await addAudioPath(p, only)
+      for (const p of pick(SUB_EXTS)) await addSubtitlePath(p, only)
+    } catch (e) { toast.show(`Import failed: ${e instanceof Error ? e.message : String(e)}`) }
+    const skipped = paths.filter(p => !known.includes(extOf(p)))
+    if (skipped.length) toast.show(`Not supported: ${skipped.map(nameOf).join(', ')}`)
+  }
   const importMedia = async () => {
-    const picked = await open({ multiple: true, filters: [{ name: 'Media', extensions: [...VIDEO_EXTS, ...IMG_EXTS] }] })
-    if (!picked) return
-    const paths = Array.isArray(picked) ? picked : [picked]
-    const ex = (s: string) => s.split('.').pop()?.toLowerCase() || ''
-    const vids = paths.filter(x => VIDEO_EXTS.includes(ex(x)))
-    const imgs = paths.filter(x => IMG_EXTS.includes(ex(x)))
-    if (vids.length) await addVideoPaths(vids)
-    if (imgs.length) await addImagePaths(imgs)
+    const picked = await open({ multiple: true, filters: [
+      { name: 'Video, image, audio, subtitles', extensions: [...VIDEO_EXTS, ...IMG_EXTS, ...AUDIO_EXTS, ...SUB_EXTS] },
+    ] })
+    if (picked) await importPaths(Array.isArray(picked) ? picked : [picked])
   }
+  // a video sent here by another tool (paths only, never the bytes)
+  useEffect(() => {
+    const paths = takeForRoute('/video-editor')
+    if (paths.length) importPaths(paths)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Handle files routed via "Open With" or in-app drag-drop
-  const loadMediaItem = async (file?: File, path?: string) => {
-    const p = path || (file && file.size > 0 ? URL.createObjectURL(file) : '')
-    if (!p) return
-    const name = file?.name || path || ''
-    const ex = name.split('.').pop()?.toLowerCase() || ''
-    if (VIDEO_EXTS.includes(ex)) {
-      await addVideoPaths([p])
-    } else if (IMG_EXTS.includes(ex)) {
-      await addImagePaths([p])
-    } else {
-      toast.show(`Cannot open ${name.split(/[/\\]/).pop()} — Video Editor only supports video and image media files.`)
-    }
+  // ── canvas format ──
+  const setCanvas = (w: number, h: number) => {
+    const to = { w: evenPx(w), h: evenPx(h), fps: proj.fps }
+    if (to.w === proj.w && to.h === proj.h) return
+    snapshot(); formatPicked.current = true
+    commit(reframe(itemsRef.current, projRef.current, to), to)
   }
-
-  useNativeDrop(async items => {
-    for (const it of items) {
-      await loadMediaItem(it.file, it.path)
-    }
-  })
   const addOverlay = (kind: 'text' | 'box' | 'blur' | 'circle' | 'line' | 'arrow') => {
     if (items.length >= MAX_LAYERS) return
     snapshot()
@@ -459,18 +563,21 @@ function Editor() {
     setItems(xs => normalizeTracks([...xs, base])); setSelId(base.id)
   }
   // add a bin asset back onto the timeline
-  const addFromMedia = (a: MediaAsset) => { if (a.kind === 'video') addVideoPaths([a.src]); else addImagePaths([a.src]) }
+  const addFromMedia = (a: MediaAsset) => { importPaths([a.src]) }
   // import into the media bin only (dropped onto the MEDIA panel, not the timeline)
   const importToBin = async (paths: string[]) => {
     const entries: MediaAsset[] = []
     for (const p of paths) {
-      const ex = p.split('.').pop()?.toLowerCase() || ''
-      const isVid = VIDEO_EXTS.includes(ex), isImg = IMG_EXTS.includes(ex)
-      if (!isVid && !isImg) continue
+      const ex = extOf(p)
+      const kind = VIDEO_EXTS.includes(ex) ? 'video' : IMG_EXTS.includes(ex) ? 'image' : AUDIO_EXTS.includes(ex) ? 'audio' : null
+      if (!kind) continue
       const url = convertFileSrc(p)
-      entries.push({ id: uid(), kind: isVid ? 'video' : 'image', name: p.split(/[/\\]/).pop() || 'media', src: p, url, thumb: isVid ? await grabThumb(url) : url })
+      entries.push({ id: uid(), kind, name: nameOf(p), src: p, url, thumb: kind === 'video' ? await grabThumb(url) : kind === 'image' ? url : undefined })
     }
     addMedia(entries)
+    // subtitles have no bin entry, they only make sense on the timeline
+    const subs = paths.filter(p => SUB_EXTS.includes(extOf(p)))
+    if (subs.length) importPaths(subs)
   }
 
   const removeSel = () => { if (selId) { snapshot(); setItems(xs => normalizeTracks(xs.filter(i => i.id !== selId))); setSelId(null) } }
@@ -490,7 +597,7 @@ function Editor() {
     setItems(xs => normalizeTracks([...xs, n])); setSelId(n.id)
   }
   const splitAtPlayhead = () => {
-    if (!sel || sel.kind !== 'video' || items.length >= MAX_LAYERS) return
+    if (!sel || !isTimed(sel.kind) || items.length >= MAX_LAYERS) return
     const t = timeRef.current
     if (t <= sel.tStart + 0.05 || t >= sel.tEnd - 0.05) return
     snapshot()
@@ -528,6 +635,20 @@ function Editor() {
     const rect = stageRef.current!.getBoundingClientRect()
     const el = (e.currentTarget as HTMLElement).closest('[data-layer]') as HTMLElement
     const sx = e.clientX, sy = e.clientY, o = { x: it.x, y: it.y, w: it.w, h: it.h }
+    // a full-frame cropped clip has nowhere to move, so dragging picks the visible part
+    const video = el.querySelector('video')
+    if (it.kind === 'video' && video && it.srcW && it.srcH && it.w > 0.999 && it.h > 0.999 && fitOf(it, proj) === 'cover') {
+      const k = Math.max(rect.width / it.srcW, rect.height / it.srcH)
+      const slackX = it.srcW * k - rect.width, slackY = it.srcH * k - rect.height
+      const at = (ev: PointerEvent) => ({
+        fx: slackX > 1 ? clampN((it.fx ?? 0.5) - (ev.clientX - sx) / slackX, 0, 1) : 0.5,
+        fy: slackY > 1 ? clampN((it.fy ?? 0.5) - (ev.clientY - sy) / slackY, 0, 1) : 0.5,
+      })
+      const pan = (ev: PointerEvent) => { const f = at(ev); video.style.objectPosition = `${f.fx * 100}% ${f.fy * 100}%` }
+      const done = (ev: PointerEvent) => { window.removeEventListener('pointermove', pan); window.removeEventListener('pointerup', done); patch(it.id, at(ev)) }
+      window.addEventListener('pointermove', pan); window.addEventListener('pointerup', done)
+      return
+    }
     const move = (ev: PointerEvent) => {
       const nx = clampN(o.x + (ev.clientX - sx) / rect.width, 0, 1 - o.w)
       const ny = clampN(o.y + (ev.clientY - sy) / rect.height, 0, 1 - o.h)
@@ -605,15 +726,16 @@ function Editor() {
         }
         final = { tStart: ns, tEnd: ns + len, inPoint: o.inPoint, track: nt }
       } else if (mode === 'l') {
-        let ns = clampN(o.tStart + d, 0, o.tEnd - 0.1); ns = snap(ns)
-        const nin = it.kind === 'video' ? Math.max(0, o.inPoint + (ns - o.tStart)) : o.inPoint
+        const lo = isTimed(it.kind) ? Math.max(0, o.tStart - o.inPoint) : 0   // can't start before the source does
+        const ns = clampN(snap(clampN(o.tStart + d, lo, o.tEnd - 0.1)), lo, o.tEnd - 0.1)
+        const nin = isTimed(it.kind) ? Math.max(0, o.inPoint + (ns - o.tStart)) : o.inPoint
         blockEl.style.left = `${ns * pps0}px`
         blockEl.style.width = `${Math.max(8, (o.tEnd - ns) * pps0)}px`
         final = { tStart: ns, tEnd: o.tEnd, inPoint: nin, track: it.track }
       } else {
         let ne = Math.max(o.tStart + 0.1, o.tEnd + d)
-        if (it.kind === 'video') ne = Math.min(ne, o.tStart + (it.clipDur - o.inPoint))
         ne = snap(ne)
+        if (isTimed(it.kind)) ne = Math.min(ne, o.tStart + (it.clipDur - o.inPoint))
         blockEl.style.width = `${Math.max(8, (ne - o.tStart) * pps0)}px`
         final = { tStart: o.tStart, tEnd: ne, inPoint: o.inPoint, track: it.track }
       }
@@ -674,11 +796,18 @@ function Editor() {
       const ordered = [...items].sort((a, b) => a.track - b.track)
       const specItems: Record<string, unknown>[] = []
       for (const i of ordered) {
-        if (i.kind === 'video') specItems.push({ kind: 'video', src: i.src, in_point: i.inPoint, t_start: i.tStart, t_end: i.tEnd, x: i.x, y: i.y, w: i.w, h: i.h, opacity: i.opacity, volume: i.volume ?? 1, mute: !!i.mute })
+        if (i.kind === 'video') specItems.push({ kind: 'video', src: i.src, in_point: i.inPoint, t_start: i.tStart, t_end: i.tEnd, x: i.x, y: i.y, w: i.w, h: i.h, opacity: i.opacity, volume: i.volume ?? 1, mute: !!i.mute, fit: fitOf(i, proj), fx: i.fx ?? 0.5, fy: i.fy ?? 0.5 })
         else if (i.kind === 'image') specItems.push({ kind: 'image', src: i.src, t_start: i.tStart, t_end: i.tEnd, x: i.x, y: i.y, w: i.w, h: i.h, opacity: i.opacity })
         else if (i.kind === 'text') specItems.push({ kind: 'text', text: i.text || '', t_start: i.tStart, t_end: i.tEnd, x: i.x, y: i.y, size: i.size || 32, color: i.color || '#ffffff', opacity: i.opacity })
         else if (i.kind === 'box') specItems.push({ kind: 'box', t_start: i.tStart, t_end: i.tEnd, x: i.x, y: i.y, w: i.w, h: i.h, color: i.color || '#ff3b30', opacity: i.opacity })
         else if (i.kind === 'blur') specItems.push({ kind: 'blur', t_start: i.tStart, t_end: i.tEnd, x: i.x, y: i.y, w: i.w, h: i.h, strength: i.strength || 12 })
+        else if (i.kind === 'subtitle') {
+          const shift = i.tStart - i.inPoint   // cue clock -> timeline
+          const cues = (i.cues ?? [])
+            .map(c => ({ start: Math.max(i.tStart, c.start + shift), end: Math.min(i.tEnd, c.end + shift), text: c.text }))
+            .filter(c => c.end > c.start)
+          specItems.push({ kind: 'subtitle', cues, x: i.x, y: i.y, w: i.w, h: i.h, size: i.size || 32, color: i.color || '#ffffff', style: i.subStyle ?? 'outline', align: subAlign(i) })
+        }
         else if (i.kind === 'audio') specItems.push({ kind: 'audio', src: i.src, in_point: i.inPoint, t_start: i.tStart, t_end: i.tEnd, volume: i.volume ?? 1 })
         else {
           const png = await svgToPng(shapeSvg(i.kind, i.color || '#ff3b30'), Math.round(i.w * proj.w), Math.round(i.h * proj.h))
@@ -695,6 +824,7 @@ function Editor() {
   }
 
   // preview letterbox fit
+  const firstVideo = items.find(i => i.kind === 'video')
   const ar = proj.w / proj.h
   const availW = Math.max(0, box.w - 24), availH = Math.max(0, box.h - 24)
   const fitW = availW && availH ? Math.min(availW, availH * ar) : 320
@@ -710,6 +840,7 @@ function Editor() {
     { label: 'Line', tip: 'Add line element', icon: Minus, fn: () => addOverlay('line') },
     { label: 'Arrow', tip: 'Add arrow pointer', icon: ArrowRight, fn: () => addOverlay('arrow') },
     { label: 'Blur', tip: 'Add privacy blur box', icon: Droplets, fn: () => addOverlay('blur') },
+    { label: 'Subtitles', tip: 'Write subtitles by hand', icon: Captions, fn: () => addSubtitles([{ start: 0, end: 2, text: 'New subtitle' }], 'Subtitles', { track: topTrack(), at: timeRef.current }) },
   ]
 
   return (
@@ -718,7 +849,7 @@ function Editor() {
 
         {dragOver && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 2000, borderRadius: 12, border: '2px dashed var(--accent)', background: 'color-mix(in srgb, var(--accent) 12%, transparent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, fontWeight: 700, color: 'var(--accent)', pointerEvents: 'none' }}>
-            Drop videos or images to add
+            Drop video, images, audio or subtitles to add
           </div>
         )}
 
@@ -732,6 +863,25 @@ function Editor() {
               <Redo2 size={16} />
             </button>
           </div>
+          <div className="ve-group" role="group" aria-label="Canvas format">
+            {FORMATS.map(f => {
+              const c = canvasFor(f.rw, f.rh, proj), on = Math.abs(proj.w / proj.h - f.rw / f.rh) < 0.01
+              return (
+                <button key={f.label} className="ve-btn ve-btn-text" aria-pressed={on} title={`${f.hint} (${c.w}×${c.h})`} data-tip={f.hint} onClick={() => setCanvas(c.w, c.h)}>{f.label}</button>
+              )
+            })}
+            {firstVideo?.srcW && firstVideo.srcH && (
+              <button className="ve-btn ve-btn-text" title={`Same as the first clip (${firstVideo.srcW}×${firstVideo.srcH})`} data-tip="Match first clip" onClick={() => setCanvas(firstVideo.srcW!, firstVideo.srcH!)}>Original</button>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+            {/* remounted when the format changes elsewhere; commits on blur or Enter */}
+            {(['w', 'h'] as const).map(k => (
+              <input key={`${k}${proj[k]}`} type="number" min={16} max={4320} step={2} defaultValue={proj[k]} aria-label={k === 'w' ? 'Canvas width' : 'Canvas height'} className="tool-input" style={{ width: 74, padding: '4px 6px', fontSize: 12 }}
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                onBlur={e => { const v = Number(e.target.value); if (v >= 16) setCanvas(k === 'w' ? v : proj.w, k === 'h' ? v : proj.h); else e.target.value = String(proj[k]) }} />
+            ))}
+          </div>
           <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-muted)' }}>{items.length}/{MAX_LAYERS} layers · {proj.w}×{proj.h}</span>
           <button className="btn-primary" onClick={exportVideo} disabled={busy || items.length === 0} style={{ padding: '8px 20px', display: 'flex', alignItems: 'center', gap: 8 }}>
             <Upload size={16} /> {busy ? 'Rendering…' : 'Export'}
@@ -744,14 +894,14 @@ function Editor() {
           {/* media bin */}
           <div ref={mediaPanelRef} className="panel" style={{ width: mediaW, flexShrink: 0, padding: 12, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
             <div style={sectionLabel}>Media</div>
-            <button onClick={importMedia} disabled={items.length >= MAX_LAYERS} title="Import video or images" data-tip="Import video or images" className="ve-import-btn" style={importZone}>
+            <button onClick={importMedia} disabled={items.length >= MAX_LAYERS} title="Import video, images, audio or subtitles" data-tip="Import media or subtitles" className="ve-import-btn" style={importZone}>
               <Upload size={15} />
               <span style={{ fontWeight: 700, fontSize: 12 }}>Import</span>
             </button>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, flex: 1 }}>
               {media.map(a => (
                 <button key={a.id} onClick={() => addFromMedia(a)} disabled={items.length >= MAX_LAYERS} title={`Add ${a.name} to timeline`} data-tip={`Add ${a.name}`} className="ve-media-card" style={mediaCard}>
-                  <div style={{ width: '100%', aspectRatio: '16 / 9', borderRadius: 4, background: a.thumb ? `#000 url(${a.thumb}) center/cover` : '#222' }} />
+                  <div style={{ width: '100%', aspectRatio: '16 / 9', borderRadius: 4, background: a.thumb ? `#000 url(${a.thumb}) center/cover` : '#222', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#aaa' }}>{a.kind === 'audio' && <AudioLines size={20} />}</div>
                   <span style={{ fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%' }}>{a.name}</span>
                 </button>
               ))}
@@ -785,7 +935,32 @@ function Editor() {
                     </>
                   )
                   const common = { 'data-layer': it.id, ref: (el: HTMLDivElement | null) => { if (el) layerEls.current.set(it.id, el); else layerEls.current.delete(it.id) }, onPointerDown: (e: React.PointerEvent) => startLayerDrag(e, it) }
-                  if (it.kind === 'video') return <div key={it.id} {...common} style={style}><video ref={el => { if (el) videoEls.current.set(it.id, el); else videoEls.current.delete(it.id) }} src={it.url} muted playsInline style={{ width: '100%', height: '100%', objectFit: 'fill', pointerEvents: 'none' }} />{chrome}</div>
+                  if (it.kind === 'video') {
+                    const fit = fitOf(it, proj), boxAr = (it.w * proj.w) / (it.h * proj.h)
+                    const fill: React.CSSProperties = { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }
+                    return (
+                      <div key={it.id} {...common} style={style}>
+                        <div style={{ ...fill, overflow: 'hidden', background: '#000' }}>
+                          {fit === 'blur' && <canvas width={64} height={Math.max(2, Math.round(64 / boxAr))} style={{ ...fill, filter: `blur(${fitW * it.w * 0.03}px)`, transform: 'scale(1.1)' }} />}
+                          <video ref={el => { if (el) videoEls.current.set(it.id, el); else videoEls.current.delete(it.id) }} src={it.url} muted={!!it.mute} playsInline
+                            onLoadedData={() => paintBackdrop(it.id)} onSeeked={() => paintBackdrop(it.id)}
+                            style={{ ...fill, objectFit: fit === 'cover' ? 'cover' : 'contain', objectPosition: fit === 'cover' ? `${(it.fx ?? 0.5) * 100}% ${(it.fy ?? 0.5) * 100}%` : 'center' }} />
+                        </div>
+                        {chrome}
+                      </div>
+                    )
+                  }
+                  if (it.kind === 'subtitle') {
+                    const px = (it.size || 32) * scale
+                    return (
+                      <div key={it.id} {...common} style={style}>
+                        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', justifyContent: SUB_JUSTIFY[subAlign(it)], textAlign: 'center', color: it.color, fontSize: px, fontFamily: 'Arial, Helvetica, sans-serif', lineHeight: 1.117, whiteSpace: 'pre-wrap', pointerEvents: 'none' }}>
+                          <div><span data-cue style={subCss(it, px)} /></div>
+                        </div>
+                        {chrome}
+                      </div>
+                    )
+                  }
                   if (it.kind === 'image') return <div key={it.id} {...common} style={style}><img src={it.url} alt="" style={{ width: '100%', height: '100%', objectFit: 'fill', pointerEvents: 'none' }} />{chrome}</div>
                   if (SHAPES.includes(it.kind)) return <div key={it.id} {...common} style={style}><div style={{ width: '100%', height: '100%', pointerEvents: 'none' }} dangerouslySetInnerHTML={{ __html: shapeSvg(it.kind, it.color || '#ff3b30') }} />{chrome}</div>
                   if (it.kind === 'box') return <div key={it.id} {...common} style={{ ...style, background: it.color }}>{chrome}</div>
@@ -795,7 +970,7 @@ function Editor() {
                 {items.length === 0 && (
                   <div style={{ position: 'absolute', inset: 16, display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center', justifyContent: 'center', color: '#6b6b6b', fontSize: 14, border: '2px dashed #333', borderRadius: 10 }}>
                     <Upload size={26} />
-                    <div>Drag &amp; drop videos or images here</div>
+                    <div>Drag &amp; drop video, images, audio or .srt here</div>
                     <div style={{ fontSize: 12, opacity: 0.7 }}>or import on the left</div>
                   </div>
                 )}
@@ -826,12 +1001,44 @@ function Editor() {
                     <textarea value={sel.text} onFocus={snapshot} onChange={e => patch(sel.id, { text: e.target.value })} rows={2} className="tool-input" style={{ width: '100%', resize: 'vertical' }} />
                   </label>
                 )}
-                {sel.kind === 'text' && (
+                {sel.kind === 'video' && !(sel.srcW && fitOf(sel, proj) === 'cover' && sel.fit !== 'cover') && (
+                  <label style={fieldLabel}>Fit
+                    <select className="tool-select" value={sel.fit ?? 'blur'} onChange={e => { snapshot(); patch(sel.id, { fit: e.target.value as Fit }) }}>
+                      <option value="blur">Whole clip, blurred background</option>
+                      <option value="contain">Whole clip, black bars</option>
+                      <option value="cover">Fill and crop</option>
+                    </select>
+                  </label>
+                )}
+                {sel.kind === 'video' && sel.fit === 'cover' && (['fx', 'fy'] as const).map(k => (
+                  <label key={k} style={fieldLabel}>{k === 'fx' ? 'Crop left / right' : 'Crop up / down'}
+                    <input type="range" min={0} max={100} value={Math.round((sel[k] ?? 0.5) * 100)} onPointerDown={snapshot} onChange={e => patch(sel.id, { [k]: Number(e.target.value) / 100 })} style={rangeStyle} />
+                  </label>
+                ))}
+                {sel.kind === 'subtitle' && (
+                  <>
+                    <div style={fieldLabel}>Position (or drag it in the preview)
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {([['Top', 0.04], ['Middle', 0.4], ['Bottom', 0.76]] as const).map(([label, y]) => (
+                          <button key={label} type="button" className="btn-ghost" style={{ flex: 1, fontSize: 12 }} onClick={() => { snapshot(); patch(sel.id, { x: 0.05, w: 0.9, h: 0.2, y }) }}>{label}</button>
+                        ))}
+                      </div>
+                    </div>
+                    <label style={fieldLabel}>Style
+                      <select className="tool-select" value={sel.subStyle ?? 'outline'} onChange={e => { snapshot(); patch(sel.id, { subStyle: e.target.value as SubStyle }) }}>
+                        <option value="outline">Outline</option>
+                        <option value="box">Black box</option>
+                        <option value="none">Plain</option>
+                      </select>
+                    </label>
+                  </>
+                )}
+                {(sel.kind === 'text' || sel.kind === 'subtitle') && (
                   <label style={fieldLabel}>Size: {sel.size}px
                     <input type="range" min={12} max={Math.round(proj.h * 0.4)} value={sel.size} onPointerDown={snapshot} onChange={e => patch(sel.id, { size: Number(e.target.value) })} style={rangeStyle} />
                   </label>
                 )}
-                {(sel.kind === 'text' || sel.kind === 'box' || SHAPES.includes(sel.kind)) && (
+                {(sel.kind === 'text' || sel.kind === 'subtitle' || sel.kind === 'box' || SHAPES.includes(sel.kind)) && (
                   <label style={{ ...fieldLabel, flexDirection: 'row', alignItems: 'center', gap: 8 }}>Color
                     <input type="color" value={sel.color} onFocus={snapshot} onChange={e => patch(sel.id, { color: e.target.value })} style={{ width: 40, height: 26, padding: 0, border: 'none', background: 'none' }} />
                   </label>
@@ -841,7 +1048,7 @@ function Editor() {
                     <input type="range" min={1} max={50} value={sel.strength} onPointerDown={snapshot} onChange={e => patch(sel.id, { strength: Number(e.target.value) })} style={rangeStyle} />
                   </label>
                 )}
-                {sel.kind !== 'blur' && sel.kind !== 'audio' && (
+                {sel.kind !== 'blur' && sel.kind !== 'audio' && sel.kind !== 'subtitle' && (
                   <label style={fieldLabel}>Opacity: {Math.round(sel.opacity * 100)}%
                     <input type="range" min={0} max={100} value={Math.round(sel.opacity * 100)} onPointerDown={snapshot} onChange={e => patch(sel.id, { opacity: Number(e.target.value) / 100 })} style={rangeStyle} />
                   </label>
@@ -861,6 +1068,22 @@ function Editor() {
                       <AudioLines size={15} /> {done ? 'Audio detached' : 'Detach audio'}
                     </button>
                     ) })()}
+                  </>
+                )}
+
+                {sel.kind === 'subtitle' && (
+                  <>
+                    <SubtitleCues
+                      cues={sel.cues ?? []} now={sel.inPoint + time - sel.tStart} onEditStart={snapshot}
+                      onSeek={t => { setPlaying(false); seek(sel.tStart + t - sel.inPoint) }}
+                      onChange={cues => {
+                        // a line past the end stretches the layer, unless it was trimmed
+                        const end = Math.max(0.1, ...cues.map(c => c.end)), wasFull = sel.tEnd >= sel.tStart + sel.clipDur - sel.inPoint - 0.01
+                        patch(sel.id, { cues, clipDur: Math.max(end, sel.clipDur), ...(wasFull && end > sel.clipDur ? { tEnd: sel.tStart + end - sel.inPoint } : {}) })
+                      }}
+                    />
+                    <button type="button" className="btn-ghost" style={{ fontSize: 12 }} disabled={!sel.cues?.length}
+                      onClick={() => saveFile(`${sel.name.replace(/\.[^.]+$/, '')}.srt`, toSrt(sel.cues ?? []), 'text/plain').catch(e => toast.show(String(e)))}>Save as .srt</button>
                   </>
                 )}
 
@@ -900,7 +1123,7 @@ function Editor() {
                   title="Split clip at playhead (S)"
                   data-tip="Split clip (S)"
                   onClick={splitAtPlayhead}
-                  disabled={!sel || sel.kind !== 'video'}
+                  disabled={!sel || !isTimed(sel.kind)}
                 >
                   <Scissors size={15} />
                 </button>
@@ -1031,7 +1254,7 @@ function Editor() {
                             opacity: selId && !selected ? 0.55 : 1,
                             zIndex: selected ? 3 : 1,
                           }}>
-                            <span style={{ position: 'absolute', left: 8, top: 4, fontSize: 10.5, fontWeight: 600, color: '#fff', textShadow: '0 1px 2px rgba(0,0,0,0.8)', pointerEvents: 'none', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 4 }}>{it.kind === 'audio' && <AudioLines size={11} />}{KIND_LABEL[it.kind]}</span>
+                            <span style={{ position: 'absolute', left: 8, top: 4, fontSize: 10.5, fontWeight: 600, color: '#fff', textShadow: '0 1px 2px rgba(0,0,0,0.8)', pointerEvents: 'none', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 4 }}>{it.kind === 'audio' && <AudioLines size={11} />}{it.kind === 'subtitle' && <Captions size={11} />}{KIND_LABEL[it.kind]}</span>
                             <div onPointerDown={e => startBlockDrag(e, it, 'l')} style={{ position: 'absolute', left: 0, top: 0, width: 8, height: '100%', cursor: 'ew-resize' }} />
                             <div onPointerDown={e => startBlockDrag(e, it, 'r')} style={{ position: 'absolute', right: 0, top: 0, width: 8, height: '100%', cursor: 'ew-resize' }} />
                           </div>

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import ToolLayout from '../components/ToolLayout'
+import { offsetLabel } from '../lib/logic/time'
 
 const ALL_ZONES = Intl.supportedValuesOf('timeZone')
 
@@ -30,18 +31,6 @@ function formatInZone(date: Date, tz: string) {
     second: '2-digit',
     hour12: false,
   }).format(date)
-}
-
-function offsetLabel(tz: string, date: Date) {
-  const utcMs = date.getTime()
-  const local = new Date(utcMs)
-  const tzDate = new Date(local.toLocaleString('en-US', { timeZone: tz }))
-  const utcDate = new Date(local.toLocaleString('en-US', { timeZone: 'UTC' }))
-  const diff = (tzDate.getTime() - utcDate.getTime()) / 60000
-  const sign = diff >= 0 ? '+' : '-'
-  const h = String(Math.floor(Math.abs(diff) / 60)).padStart(2, '0')
-  const m = String(Math.abs(diff) % 60).padStart(2, '0')
-  return `UTC${sign}${h}:${m}`
 }
 
 export default function TimezoneConverter() {

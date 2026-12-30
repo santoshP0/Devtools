@@ -5,51 +5,7 @@ import CopyButton from '../components/CopyButton'
 import { useNativeDrop } from '../hooks/useNativeDrop'
 import { useToast } from '../components/Toast'
 import { isCsvFile, isJsonFile } from '../lib/fileValidation'
-
-function csvToJson(csv: string): string {
-  const lines = csv.trim().split('\n')
-  if (lines.length < 2) throw new Error('Need at least a header row and one data row')
-  const headers = parseRow(lines[0])
-  const rows = lines.slice(1).map(line => {
-    const vals = parseRow(line)
-    const obj: Record<string, string> = {}
-    headers.forEach((h, i) => { obj[h] = vals[i] ?? '' })
-    return obj
-  })
-  return JSON.stringify(rows, null, 2)
-}
-
-function parseRow(line: string): string[] {
-  const result: string[] = []
-  let cur = '', inQuote = false
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]
-    if (ch === '"') {
-      if (inQuote && line[i + 1] === '"') { cur += '"'; i++ }
-      else inQuote = !inQuote
-    } else if (ch === ',' && !inQuote) {
-      result.push(cur.trim()); cur = ''
-    } else {
-      cur += ch
-    }
-  }
-  result.push(cur.trim())
-  return result
-}
-
-function jsonToCsv(json: string): string {
-  const arr = JSON.parse(json)
-  if (!Array.isArray(arr) || arr.length === 0) throw new Error('JSON must be a non-empty array of objects')
-  const headers = Object.keys(arr[0])
-  const escape = (v: unknown) => {
-    const s = String(v ?? '')
-    return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s
-  }
-  return [
-    headers.join(','),
-    ...arr.map(row => headers.map(h => escape(row[h])).join(','))
-  ].join('\n')
-}
+import { csvToJson, jsonToCsv } from '../lib/logic/convert'
 
 const SAMPLE_CSV = `name,age,city
 Alice,30,New York

@@ -1,13 +1,7 @@
 import { useState, useCallback } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyButton from '../components/CopyButton'
-
-const CHARS = {
-  lower: 'abcdefghijklmnopqrstuvwxyz',
-  upper: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-  numbers: '0123456789',
-  symbols: '!@#$%^&*()_+-=[]{}|;:,.<>?',
-}
+import { CHARS, makePassword } from '../lib/logic/password'
 
 function strength(pwd: string) {
   let score = 0
@@ -32,9 +26,7 @@ export default function PasswordGenerator() {
   const generate = useCallback(() => {
     const pool = Object.entries(opts).filter(([, v]) => v).map(([k]) => CHARS[k as keyof typeof CHARS]).join('')
     if (!pool) return
-    const arr = Array.from({ length: count }, () =>
-      Array.from(crypto.getRandomValues(new Uint8Array(length))).map(b => pool[b % pool.length]).join('')
-    )
+    const arr = Array.from({ length: count }, () => makePassword(length, pool))
     setPasswords(arr)
   }, [length, opts, count])
 
