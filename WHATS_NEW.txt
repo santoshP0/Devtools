@@ -1,0 +1,43 @@
+WHAT'S NEW
+
+Video Downloader (new)
+
+- Save a video from YouTube and many other sites. Paste a link, pick a quality, and download.
+- Save only the sound as MP3 or M4A.
+- Setup is automatic the first time you open it, and it keeps itself up to date.
+- Open a finished download straight in the Video Editor.
+
+Mermaid Editor (new)
+
+- Write diagrams with a live preview, or start from a template: flowchart, sequence, class, state and more.
+- Copy or save your diagram as SVG or PNG.
+
+Agent access (new)
+
+- Let AI agents such as Claude Code and Cursor use over 40 DevToolbox tools on your computer.
+- Off by default. Turn it on in Settings, where you can copy the setup text for your agent.
+
+Video Editor
+
+- Change the shape of your video: 16:9, 9:16, square, 4:5, 4:3 or a custom size.
+- Choose how clips fit: blurred background, black bars, or fill and crop.
+- Import audio and subtitles (SRT, VTT) on their own layers. Edit, style and move subtitles in the preview.
+- Pause now stops the video and sound, clips play with sound, and dropping a file adds it only once.
+
+Markdown Preview
+
+- Fixed Mermaid diagrams turning back into text when switching between Split, Editor and Preview.
+- A diagram pasted on its own is now drawn without needing a code block.
+
+Settings
+
+- New layout with a side menu that is easier to find your way around.
+
+Fixes in other tools
+
+- Cron Parser: next run times now respect the day, month and weekday.
+- cURL Converter: generated fetch and axios code is now valid.
+- CSV ↔ JSON: line breaks inside quoted cells are kept.
+- TOML ↔ JSON: deeply nested data is no longer dropped.
+- Base Converter: very large numbers stay exact.
+- More accurate results in the SQL and CSS formatters, JSON → TypeScript, JSONPath, Semver and String Escape.
