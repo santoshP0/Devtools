@@ -1,37 +1,7 @@
 import { useState, useMemo } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyBtn from '../components/CopyBtn'
-
-/* ── Base64-URL helpers ── */
-function base64UrlEncode(data: Uint8Array | string): string {
-  const str = typeof data === 'string'
-    ? btoa(unescape(encodeURIComponent(data)))
-    : btoa(String.fromCharCode(...data))
-  return str.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-function base64UrlDecode(str: string): string {
-  const padded = str.replace(/-/g, '+').replace(/_/g, '/').padEnd(str.length + (4 - str.length % 4) % 4, '=')
-  return decodeURIComponent(atob(padded).split('').map(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(''))
-}
-
-/* ── HMAC signing via Web Crypto ── */
-async function signHMAC(algorithm: string, secret: string, data: string): Promise<string> {
-  const enc = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw', enc.encode(secret), { name: 'HMAC', hash: algorithm }, false, ['sign']
-  )
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(data))
-  return base64UrlEncode(new Uint8Array(sig))
-}
-
-const ALGORITHMS = [
-  { label: 'HS256', hash: 'SHA-256' },
-  { label: 'HS384', hash: 'SHA-384' },
-  { label: 'HS512', hash: 'SHA-512' },
-] as const
-
-type AlgLabel = typeof ALGORITHMS[number]['label']
+import { ALGORITHMS, decodeJwt, signJwt, type AlgLabel } from '../lib/logic/jwt'
 
 /* ── Shared inline styles ── */
 const sectionBox: React.CSSProperties = {
@@ -127,12 +97,7 @@ export default function JwtGenerator() {
       return
     }
     try {
-      const algEntry = ALGORITHMS.find(a => a.label === alg)!
-      const encodedHeader = base64UrlEncode(headerText.trim())
-      const encodedPayload = base64UrlEncode(payloadText.trim())
-      const signingInput = `${encodedHeader}.${encodedPayload}`
-      const signature = await signHMAC(algEntry.hash, secret, signingInput)
-      setToken(`${signingInput}.${signature}`)
+      setToken(await signJwt(headerText.trim(), payloadText.trim(), secret, alg))
     } catch (e: unknown) {
       setGenError(`Signing failed: ${e instanceof Error ? e.message : String(e)}`)
     }
@@ -143,18 +108,10 @@ export default function JwtGenerator() {
   const decode = () => {
     setDecodeError('')
     setDecodeResult(null)
-    const parts = decodeInput.trim().split('.')
-    if (parts.length !== 3) {
-      setDecodeError('Not a valid JWT - expected 3 parts separated by dots.')
-      return
-    }
     try {
-      const header = JSON.stringify(JSON.parse(base64UrlDecode(parts[0])), null, 2)
-      const payload = JSON.stringify(JSON.parse(base64UrlDecode(parts[1])), null, 2)
-      setDecodeResult({ header, payload, signature: parts[2] })
-    } catch {
-      setDecodeError('Failed to decode JWT. Ensure it is a valid token.')
-    }
+      const { header, payload, signature } = decodeJwt(decodeInput)
+      setDecodeResult({ header: JSON.stringify(header, null, 2), payload: JSON.stringify(payload, null, 2), signature })
+    } catch (e) { setDecodeError((e as Error).message) }
   }
 
   // Expiry info from decoded payload

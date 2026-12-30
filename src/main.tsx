@@ -4,7 +4,7 @@ import App from './App.tsx'
 import './index.css'
 import { registerSW } from 'virtual:pwa-register'
 import { syncWindowTheme } from './lib/windowTheme'
-import { isTauri } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { installExternalLinkHandler } from './lib/externalLinks'
 
 // autoUpdate + skipWaiting means a new build takes over as soon as it's found.
@@ -80,6 +80,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>,
 )
+
+// Agent access is off by default; its code loads only when the user turned it on.
+if (isTauri()) {
+  invoke<{ enabled: boolean }>('agent_status')
+    .then(s => s.enabled && import('./agent/bridge').then(m => m.startAgentBridge()))
+    .catch(e => console.error('agent access', e))
+}
 
 // Browser/PWA only: the desktop app uses the compact support button in the
 // navbar instead of loading Buy Me a Coffee's floating web widget.

@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyButton from '../components/CopyButton'
+import { convertBase, type Base } from '../lib/logic/base'
 
-type Base = 'dec' | 'hex' | 'bin' | 'oct'
-
-const BASES: { key: Base; label: string; radix: number; prefix: string }[] = [
-  { key: 'dec', label: 'Decimal', radix: 10, prefix: '' },
-  { key: 'hex', label: 'Hexadecimal', radix: 16, prefix: '0x' },
-  { key: 'bin', label: 'Binary', radix: 2, prefix: '0b' },
-  { key: 'oct', label: 'Octal', radix: 8, prefix: '0o' },
+const BASES: { key: Base; label: string; prefix: string }[] = [
+  { key: 'dec', label: 'Decimal', prefix: '' },
+  { key: 'hex', label: 'Hexadecimal', prefix: '0x' },
+  { key: 'bin', label: 'Binary', prefix: '0b' },
+  { key: 'oct', label: 'Octal', prefix: '0o' },
 ]
 
 export default function BaseConverter() {
@@ -22,19 +21,10 @@ export default function BaseConverter() {
       setValues({ dec: '', hex: '', bin: '', oct: '' })
       return
     }
-    const base = BASES.find(b => b.key === key)!
-    const n = parseInt(val.replace(/^0[xXbBoO]/, ''), base.radix)
-    if (isNaN(n) || n < 0) {
-      setError(`Invalid ${base.label} value`)
+    try { setValues(convertBase(val, key)) } catch {
+      setError(`Invalid ${BASES.find(b => b.key === key)!.label} value`)
       setValues(prev => ({ ...prev, [key]: raw }))
-      return
     }
-    setValues({
-      dec: String(n),
-      hex: n.toString(16).toUpperCase(),
-      bin: n.toString(2),
-      oct: n.toString(8),
-    })
   }
 
   return (

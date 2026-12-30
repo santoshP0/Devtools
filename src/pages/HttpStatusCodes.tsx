@@ -1,39 +1,8 @@
 import { useState, useMemo } from 'react'
 import ToolLayout from '../components/ToolLayout'
 import CopyButton from '../components/CopyButton'
+import { HTTP_CODES } from '../lib/logic/httpCodes'
 
-const HTTP_CODES = [
-  { code:100, name:'Continue',                      desc:'Request received, continue.' },
-  { code:101, name:'Switching Protocols',            desc:'Switching to new protocol.' },
-  { code:200, name:'OK',                             desc:'Request succeeded.' },
-  { code:201, name:'Created',                        desc:'Resource created successfully.' },
-  { code:202, name:'Accepted',                       desc:'Request accepted, not yet completed.' },
-  { code:204, name:'No Content',                     desc:'Successful, no response body.' },
-  { code:206, name:'Partial Content',                desc:'Partial resource returned (Range requests).' },
-  { code:301, name:'Moved Permanently',              desc:'Resource permanently moved to new URL.' },
-  { code:302, name:'Found',                          desc:'Temporary redirect to another URL.' },
-  { code:304, name:'Not Modified',                   desc:'Resource not changed; use cached version.' },
-  { code:307, name:'Temporary Redirect',             desc:'Redirect, same method required.' },
-  { code:308, name:'Permanent Redirect',             desc:'Permanent redirect, same method required.' },
-  { code:400, name:'Bad Request',                    desc:'Server cannot parse the request.' },
-  { code:401, name:'Unauthorized',                   desc:'Authentication required.' },
-  { code:403, name:'Forbidden',                      desc:'Server refuses to authorize the request.' },
-  { code:404, name:'Not Found',                      desc:'Resource not found.' },
-  { code:405, name:'Method Not Allowed',             desc:'HTTP method not allowed for this route.' },
-  { code:408, name:'Request Timeout',                desc:'Server timed out waiting for the request.' },
-  { code:409, name:'Conflict',                       desc:'Request conflicts with current state.' },
-  { code:410, name:'Gone',                           desc:'Resource permanently deleted.' },
-  { code:413, name:'Payload Too Large',              desc:'Request body exceeds server limit.' },
-  { code:415, name:'Unsupported Media Type',         desc:'Media type not supported.' },
-  { code:422, name:'Unprocessable Entity',           desc:'Validation error on the request body.' },
-  { code:429, name:'Too Many Requests',              desc:'Rate limit exceeded.' },
-  { code:500, name:'Internal Server Error',          desc:'Unexpected server error.' },
-  { code:501, name:'Not Implemented',                desc:'Server does not support this method.' },
-  { code:502, name:'Bad Gateway',                    desc:'Invalid response from upstream server.' },
-  { code:503, name:'Service Unavailable',            desc:'Server temporarily unavailable.' },
-  { code:504, name:'Gateway Timeout',                desc:'Upstream server timed out.' },
-  { code:507, name:'Insufficient Storage',           desc:'Server unable to store the representation.' },
-]
 
 const STATUS_COLORS: Record<number, string> = { 1:'var(--cat-utl)', 2:'var(--cat-gen)', 3:'var(--cat-txt)', 4:'var(--cat-sec)', 5:'oklch(0.72 0.16 25)' }
 const STATUS_BG:     Record<number, string> = { 1:'var(--cat-utl-bg)', 2:'var(--cat-gen-bg)', 3:'var(--cat-txt-bg)', 4:'var(--cat-sec-bg)', 5:'oklch(0.17 0.05 25)' }

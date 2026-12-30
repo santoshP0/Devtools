@@ -551,7 +551,8 @@
   .tool-select option { background: var(--surface); color: var(--sketch-text); }
 
   /* ── Field label ── */
-  .label {
+  /* not inside SVGs: Mermaid names its own nodes .label */
+  .label:not(svg .label) {
     @apply block mb-1.5;
     font-family: "'Architects Daughter', var(--font-sans)";
     font-size: 13px;
@@ -1382,16 +1383,12 @@ button:disabled, .btn:disabled {
     display: inline-block;
     margin: 0 auto;
   }
-  .md-preview .mermaid-block .label {
-    display: inline;
-    margin-bottom: 0;
-    font-family: inherit;
-    font-size: inherit;
-    font-weight: inherit;
-    letter-spacing: normal;
-    text-transform: none;
-    color: inherit;
-  }
+  .md-preview .mermaid-block { position: relative; }
+  .md-preview .mermaid-edit { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity 0.15s; }
+  .md-preview .mermaid-block:hover .mermaid-edit,
+  .md-preview .mermaid-edit:focus-visible { opacity: 1; }
+  @media (hover: none) { .md-preview .mermaid-edit { opacity: 1; } }
+  @media (max-width: 720px) { .mermaid-split { flex-direction: column; } }
 
   /* KaTeX overrides */
   .md-preview .katex-display {
@@ -1620,7 +1617,17 @@ input.search-input-control::placeholder { color: var(--text-muted); opacity: 0.8
   flex-shrink: 0 !important;
   position: relative !important;
 }
-.ve-btn:hover:not(:disabled) {
+.ve-btn.ve-btn-text {
+  width: auto !important;
+  padding: 0 8px !important;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ve-btn[aria-pressed='true'] {
+  background: var(--accent) !important;
+  color: #fff !important;
+}
+.ve-btn:hover:not(:disabled):not([aria-pressed='true']) {
   background: color-mix(in srgb, var(--text) 10%, transparent) !important;
   color: var(--text) !important;
   transform: none !important;

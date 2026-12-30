@@ -3,6 +3,8 @@ use std::path::Path;
 use std::process::Command;
 
 mod data_engine;
+mod agent;
+mod downloader;
 
 // Native work-timer tray indicator. Tray + taskbar progress are desktop-only, so
 // on mobile targets we compile no-op commands to keep the shared handler list valid.
@@ -60,7 +62,7 @@ pub(crate) fn ffmpeg_program() -> String {
 }
 
 // Hide the console window that would flash on Windows for each ffmpeg spawn
-fn ffmpeg_cmd() -> Command {
+pub(crate) fn ffmpeg_cmd() -> Command {
   let mut cmd = Command::new(ffmpeg_program());
   // Also widen PATH so a bare "ffmpeg" fallback can still be found in a GUI
   // launch where the inherited PATH is minimal.
@@ -118,12 +120,20 @@ const MEDIA_EXTS: &[&str] = &[
   "mp4", "mov", "mkv", "webm", "avi", "m4v",
 ];
 
+// Accepted only as a sound source in the editor, so the image/video commands
+// keep their narrower list.
+const AUDIO_EXTS: &[&str] = &["mp3", "wav", "m4a", "aac", "ogg", "flac", "opus"];
+
 fn ext_of(path: &str) -> Option<String> {
   Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase())
 }
 
 fn media_ext_ok(path: &str) -> bool {
   ext_of(path).map(|e| MEDIA_EXTS.contains(&e.as_str())).unwrap_or(false)
+}
+
+fn sound_ext_ok(path: &str) -> bool {
+  media_ext_ok(path) || ext_of(path).map(|e| AUDIO_EXTS.contains(&e.as_str())).unwrap_or(false)
 }
 
 // Structured, bounded options. The webview never sends raw ffmpeg args —
@@ -631,7 +641,14 @@ async fn image_convert(
       .decode()
       .map_err(|e| e.to_string())?;
 
-    if let (Some(w), Some(h)) = (width, height) {
+    // one side given: the other follows the shape of the image
+    let side = |n: u32, of: u32, by: u32| ((n as f64 * of as f64 / by as f64).round() as u32).max(1);
+    let size = match (width, height) {
+      (Some(w), None) => Some((w, side(w, img.height(), img.width()))),
+      (None, Some(h)) => Some((side(h, img.width(), img.height()), h)),
+      (w, h) => w.zip(h),
+    };
+    if let Some((w, h)) = size {
       if w > 0 && h > 0 && (w != img.width() || h != img.height()) {
         img = img.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
       }
@@ -735,7 +752,7 @@ async fn optimize_png(bytes: Vec<u8>, max_dim: Option<u32>) -> Result<ImageOut, 
 #[serde(tag = "kind")]
 enum EItem {
   #[serde(rename = "video")]
-  Video { src: String, in_point: f64, t_start: f64, t_end: f64, x: f64, y: f64, w: f64, h: f64, opacity: f64, volume: f64, mute: bool },
+  Video { src: String, in_point: f64, t_start: f64, t_end: f64, x: f64, y: f64, w: f64, h: f64, opacity: f64, volume: f64, mute: bool, #[serde(default)] fit: Fit, #[serde(default = "half")] fx: f64, #[serde(default = "half")] fy: f64 },
   // detached audio — same media file, contributes only to the audio mix
   #[serde(rename = "audio")]
   Audio { src: String, in_point: f64, t_start: f64, t_end: f64, volume: f64 },
@@ -750,7 +767,28 @@ enum EItem {
   Shape { png: String, t_start: f64, t_end: f64, x: f64, y: f64, w: f64, h: f64, opacity: f64 },
   #[serde(rename = "blur")]
   Blur { t_start: f64, t_end: f64, x: f64, y: f64, w: f64, h: f64, strength: f64 },
+  // one layer carries every cue; times are absolute timeline seconds
+  #[serde(rename = "subtitle")]
+  Subtitle { cues: Vec<Cue>, x: f64, y: f64, w: f64, h: f64, size: f64, color: String, style: SubStyle, align: SubAlign },
 }
+
+#[derive(Deserialize)]
+struct Cue { start: f64, end: f64, text: String }
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum SubStyle { Outline, Box, None }
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum SubAlign { Top, Middle, Bottom }
+
+// How a clip fills its box when the shapes differ.
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(rename_all = "lowercase")]
+enum Fit { #[default] Blur, Contain, Cover }
+
+fn half() -> f64 { 0.5 }
 
 #[derive(Deserialize)]
 struct RenderSpec {
@@ -843,6 +881,89 @@ fn pick_encoder(w: u32, h: u32, fps: u32) -> (&'static str, Vec<String>) {
   ])
 }
 
+/// Filter chain (ending in `[out]`) that scales a clip into a pw x ph box
+/// without distorting it. `i` keeps the intermediate labels unique.
+fn fit_chain(fit: Fit, fx: f64, fy: f64, pw: i64, ph: i64, i: usize) -> String {
+  match fit {
+    Fit::Cover => format!(
+      "scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph}:(iw-ow)*{:.4}:(ih-oh)*{:.4},setsar=1",
+      op01(fx), op01(fy)),
+    Fit::Contain => format!(
+      "scale={pw}:{ph}:force_original_aspect_ratio=decrease,pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"),
+    Fit::Blur => {
+      // blur a thumbnail-sized copy: same look as blurring full size, far cheaper
+      let (sw, sh) = (evn(pw / 8).max(16), evn(ph / 8).max(16));
+      format!(
+        "split[fa{i}][fb{i}];\
+         [fa{i}]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},gblur=sigma=4,scale={pw}:{ph},setsar=1[fc{i}];\
+         [fb{i}]scale={pw}:{ph}:force_original_aspect_ratio=decrease,setsar=1[fd{i}];\
+         [fc{i}][fd{i}]overlay=(W-w)/2:(H-h)/2")
+    }
+  }
+}
+
+const MAX_CUES: usize = 10_000;
+// ASS measures a font by ascent+descent, CSS by the em square. Arial's ratio.
+const ASS_FONT_SCALE: f64 = 1.117;
+
+// #RRGGBB -> ASS &HAABBGGRR (alpha 00 = opaque)
+fn ass_color(s: &str) -> String {
+  let c = color_hex(s);
+  format!("&H00{}{}{}", &c[6..8], &c[4..6], &c[2..4])
+}
+
+fn ass_time(t: f64) -> String {
+  let cs = (t.max(0.0) * 100.0).round() as u64;
+  format!("{}:{:02}:{:02}.{:02}", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
+}
+
+// Cue text can never open an override block or start an escape: braces are
+// escaped, and a word joiner after a backslash stops it combining.
+fn ass_text(s: &str) -> String {
+  let mut out = String::new();
+  for ch in s.trim().chars().take(1000) {
+    match ch {
+      '\\' => out.push_str("\\\u{2060}"),
+      '{' => out.push_str("\\{"),
+      '}' => out.push_str("\\}"),
+      '\n' => out.push_str("\\N"),
+      c if c.is_control() => {}
+      c => out.push(c),
+    }
+  }
+  out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_ass(cues: &[Cue], cw: u32, ch: u32, dur: f64, x: f64, y: f64, w: f64, h: f64, size: f64, color: &str, style: SubStyle, align: SubAlign) -> String {
+  let size = if size.is_finite() { size.clamp(8.0, 800.0) } else { 32.0 };
+  let (left, right) = (pxi(x, cw), pxi(x + w, cw));
+  let cx = (left + right) / 2;
+  let (an, py) = match align {
+    SubAlign::Top => (8, pxi(y, ch)),
+    SubAlign::Middle => (5, pxi(y + h / 2.0, ch)),
+    SubAlign::Bottom => (2, pxi(y + h, ch)),
+  };
+  let (border, outline) = match style {
+    SubStyle::Outline => (1, size * 0.06),
+    SubStyle::Box => (3, size * 0.2),
+    SubStyle::None => (1, 0.0),
+  };
+  let mut s = format!(
+    "[Script Info]\nScriptType: v4.00+\nPlayResX: {cw}\nPlayResY: {ch}\nWrapStyle: 1\nScaledBorderAndShadow: yes\n\n\
+     [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+     Style: S,Arial,{:.1},{c},{c},&H00000000,&H00000000,0,0,0,0,100,100,0,0,{border},{outline:.1},0,{an},{},{},0,1\n\n\
+     [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    size * ASS_FONT_SCALE, left, cw as i64 - right, c = ass_color(color));
+  for q in cues {
+    if !q.start.is_finite() || !q.end.is_finite() { continue; }
+    let (a, b) = (q.start.clamp(0.0, dur), q.end.clamp(0.0, dur));
+    if b <= a { continue; }
+    s.push_str(&format!("Dialogue: 0,{},{},S,,0,0,0,,{{\\pos({cx},{py})}}{}\n", ass_time(a), ass_time(b), ass_text(&q.text)));
+  }
+  s
+}
+
 fn build_render(spec: &RenderSpec) -> Result<(Vec<String>, Vec<std::path::PathBuf>), String> {
   if spec.items.is_empty() { return Err("timeline is empty".into()); }
   if spec.items.len() > 10 { return Err("too many layers (max 10)".into()); }
@@ -870,7 +991,7 @@ fn build_render(spec: &RenderSpec) -> Result<(Vec<String>, Vec<std::path::PathBu
         in_idx.push(Some(next)); next += 1;
       }
       EItem::Audio { src, .. } => {
-        if !media_ext_ok(src) || !Path::new(src).is_file() { return Err("an audio file is missing".into()); }
+        if !sound_ext_ok(src) || !Path::new(src).is_file() { return Err("an audio file is missing".into()); }
         inputs.push("-i".into()); inputs.push(src.clone());
         in_idx.push(Some(next)); next += 1;
       }
@@ -902,7 +1023,7 @@ fn build_render(spec: &RenderSpec) -> Result<(Vec<String>, Vec<std::path::PathBu
   for (i, it) in spec.items.iter().enumerate() {
     let out = format!("s{i}");
     match it {
-      EItem::Video { in_point, t_start, t_end, x, y, w: iw, h: ih, opacity, volume, mute, src } => {
+      EItem::Video { in_point, t_start, t_end, x, y, w: iw, h: ih, opacity, volume, mute, src, fit, fx, fy } => {
         let k = in_idx[i].unwrap();
         let (ts, te) = time_pair(*t_start, *t_end, dur);
         let len = (te - ts).max(0.05);
@@ -911,8 +1032,8 @@ fn build_render(spec: &RenderSpec) -> Result<(Vec<String>, Vec<std::path::PathBu
         let ph = evn(pxi(*ih, h));
         let ox = pxi(*x, w); let oy = pxi(*y, h);
         fc.push(format!(
-          "[{k}:v]trim=start={:.3}:duration={:.3},setpts=PTS-STARTPTS+{:.3}/TB,scale={pw}:{ph}{}[v{i}]",
-          inp, len, ts, opacity_frag(*opacity)));
+          "[{k}:v]trim=start={:.3}:duration={:.3},setpts=PTS-STARTPTS+{:.3}/TB,{}{}[v{i}]",
+          inp, len, ts, fit_chain(*fit, *fx, *fy, pw, ph, i), opacity_frag(*opacity)));
         fc.push(format!(
           "[{acc}][v{i}]overlay=x={ox}:y={oy}:enable='between(t,{:.3},{:.3})'[{out}]",
           ts, te));
@@ -989,6 +1110,19 @@ fn build_render(spec: &RenderSpec) -> Result<(Vec<String>, Vec<std::path::PathBu
           ts, te));
         acc = out;
       }
+      EItem::Subtitle { cues, x, y, w: iw, h: ih, size, color, style, align } => {
+        if cues.len() > MAX_CUES { return Err("too many subtitle lines".into()); }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let name = format!("dt_sub_{}_{i}_{nanos}.ass", std::process::id());
+        let tf = std::env::temp_dir().join(&name);
+        std::fs::write(&tf, build_ass(cues, w, h, dur, *x, *y, *iw, *ih, *size, color, *style, *align))
+          .map_err(|e| format!("could not stage subtitles: {e}"))?;
+        temps.push(tf);
+        // bare file name: ffmpeg runs inside the temp folder, so no drive colon
+        // or backslash ever needs escaping in the filtergraph
+        fc.push(format!("[{acc}]ass={name}[{out}]"));
+        acc = out;
+      }
       EItem::Text { text, t_start, t_end, x, y, size, color, opacity } => {
         let (ts, te) = time_pair(*t_start, *t_end, dur);
         let ox = pxi(*x, w); let oy = pxi(*y, h);
@@ -1054,6 +1188,7 @@ async fn ffmpeg_render(spec: RenderSpec) -> Result<CompressResult, String> {
   let (args, temps) = build_render(&spec)?;
 
   let out = ffmpeg_cmd()
+    .current_dir(std::env::temp_dir())
     .arg("-y")
     .args(&args)
     .arg(&spec.output)
@@ -1401,6 +1536,9 @@ pub fn run() {
       ffmpeg_check, ffmpeg_compress, ffmpeg_render, ffmpeg_filmstrip, http_request,
       close_splashscreen, parse_log_file, hash_file, image_convert, optimize_png,
       save_bytes, append_bytes, read_file, take_pending_files, expand_url,
+      downloader::dl_status, downloader::dl_prepare, downloader::dl_update, downloader::dl_probe, downloader::dl_download, downloader::dl_cancel,
+      agent::agent_status, agent::agent_configure, agent::agent_register, agent::agent_result,
+      agent::agent_output_dir, agent::agent_output_path, agent::agent_save,
       timer::timer_sync, timer::timer_set_tray, timer::timer_set_notify,
       data_engine::json_process, data_engine::regex_execute, data_engine::generate_patch, data_engine::diff_files,
       data_engine::csv_parse, data_engine::csv_to_json, data_engine::json_to_csv, data_engine::convert_dark_light
@@ -1428,6 +1566,9 @@ pub fn run() {
       // Native work-timer tray indicator (desktop only).
       #[cfg(desktop)]
       timer::setup(app)?;
+
+      // Agent access never blocks the app from starting.
+      if let Err(e) = agent::setup(app) { log::error!("agent access: {e}"); }
 
       // Global hotkey to summon the app from anywhere.
       #[cfg(desktop)]
@@ -1492,6 +1633,7 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
     .run(move |_app_handle, _event| {
+      if let tauri::RunEvent::Exit = &_event { downloader::cancel_all(); }
       // macOS: closing hides the window to the tray (so the timer keeps its tray
       // pie). Without this, clicking the dock icon does nothing and the app looks
       // stuck. Reopen re-reveals the hidden window.
@@ -1610,6 +1752,91 @@ mod tests {
     assert!(!j.contains("rm -rf"));
     // blur crop stays inside the frame (x clamped so x+w<=width)
     assert!(j.contains("crop=w=960:h=540:x=960:y=540"));
+  }
+
+  // Real renders. They need the bundled ffmpeg (scripts/fetch-ffmpeg.mjs) and
+  // skip themselves when it isn't there.
+  fn test_ffmpeg() -> Option<std::path::PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
+      .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ffmpeg-")))
+  }
+
+  /// Render one frame at `at` seconds as raw RGB.
+  fn render_frame(ff: &Path, spec: &RenderSpec, at: f64) -> Vec<u8> {
+    let (args, temps) = build_render(spec).unwrap();
+    let cut = args.iter().position(|a| a == "-map").unwrap();
+    let out = Command::new(ff).current_dir(std::env::temp_dir()).args(["-v", "error"]).args(&args[..cut])
+      .args(["-map", "[vout]", "-ss", &at.to_string(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+      .output().unwrap();
+    for t in temps { let _ = std::fs::remove_file(t); }
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
+  }
+
+  fn sample_clip(ff: &Path, name: &str) -> String {
+    let p = tmp(name).with_extension("mp4").to_string_lossy().into_owned();
+    // left half red, right half blue, 16:9
+    let ok = Command::new(ff).args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x360:d=1", "-f", "lavfi", "-i", "color=blue:s=320x360:d=1", "-filter_complex", "hstack", "-pix_fmt", "yuv420p", &p]).status().unwrap();
+    assert!(ok.success());
+    p
+  }
+
+  fn sub_item(text: &str, align: SubAlign) -> EItem {
+    EItem::Subtitle { cues: vec![Cue { start: 0.0, end: 0.5, text: text.into() }], x: 0.05, y: 0.75, w: 0.9, h: 0.2, size: 30.0, color: "#ffffff".into(), style: SubStyle::Outline, align }
+  }
+
+  #[test]
+  fn clips_fit_a_new_canvas_shape_without_distortion() {
+    let Some(ff) = test_ffmpeg() else { return };
+    let src = sample_clip(&ff, "fit");
+    for (w, h) in [(180u32, 320u32), (240, 240)] {
+      for fit in [Fit::Blur, Fit::Contain, Fit::Cover] {
+        let spec = RenderSpec { width: w, height: h, fps: 10, duration: 1.0, bg: "#000000".into(), output: String::new(), items: vec![
+          EItem::Video { src: src.clone(), in_point: 0.0, t_start: 0.0, t_end: 1.0, x: 0.0, y: 0.0, w: 1.0, h: 1.0, opacity: 1.0, volume: 1.0, mute: true, fit, fx: 0.0, fy: 0.5 },
+        ] };
+        let px = render_frame(&ff, &spec, 0.3);
+        assert_eq!(px.len(), (w * h * 3) as usize, "frame has the canvas size");
+        let at = |x: u32, y: u32| { let o = ((y * w + x) * 3) as usize; (px[o], px[o + 1], px[o + 2]) };
+        let (top, right) = (at(4, 4), at(w - 4, h / 2));
+        match fit {
+          Fit::Contain => assert!(top.0 < 30, "bars are black: {top:?}"),
+          Fit::Blur => assert!(top.0 > 150, "bars show the blurred clip: {top:?}"),
+          // fx 0 keeps the left edge, so a crop shows red where fitting shows blue
+          Fit::Cover => { assert!(top.0 > 150); if w < h { assert!(right.0 > 150, "{right:?}"); } }
+        }
+        if !matches!(fit, Fit::Cover) { assert!(right.2 > 150, "whole clip visible: {right:?}"); }
+      }
+    }
+    let _ = std::fs::remove_file(src);
+  }
+
+  #[test]
+  fn subtitles_are_burned_in_where_placed() {
+    let Some(ff) = test_ffmpeg() else { return };
+    let (w, h) = (320u32, 240u32);
+    let spec = |items| RenderSpec { width: w, height: h, fps: 10, duration: 1.0, bg: "#000000".into(), output: String::new(), items };
+    let lit = |px: &[u8]| -> Vec<u32> { (0..h).filter(|y| (0..w).any(|x| px[((y * w + x) * 3) as usize] > 150)).collect() };
+    // hostile text: an override that would move and enlarge the line if honoured
+    let s = spec(vec![sub_item("Hi {\\pos(1,1)\\fs900} \\N there", SubAlign::Bottom)]);
+    let rows = lit(&render_frame(&ff, &s, 0.2));
+    assert!(!rows.is_empty(), "text is drawn");
+    assert!(rows[0] > h / 2 && *rows.last().unwrap() <= (h as f64 * 0.95) as u32, "inside its box: {rows:?}");
+    assert!(lit(&render_frame(&ff, &s, 0.8)).is_empty(), "gone after the cue ends");
+  }
+
+  #[test]
+  fn ass_text_cannot_inject_events_or_overrides() {
+    let q = [Cue { start: 0.0, end: 1.0, text: "a\nDialogue: 0,0,0,S,,0,0,0,,x\r\n{\\b1}".into() }, Cue { start: f64::NAN, end: 1.0, text: "nan".into() }];
+    let s = build_ass(&q, 100, 100, 5.0, 0.0, 0.0, 1.0, 1.0, 20.0, "#112233", SubStyle::Box, SubAlign::Top);
+    assert_eq!(s.lines().filter(|l| l.starts_with("Dialogue:")).count(), 1);
+    assert!(s.contains("&H00332211") && !s.contains("nan"));
+    assert_eq!(ass_time(3661.239), "1:01:01.24");
+  }
+
+  #[test]
+  fn audio_files_are_only_accepted_as_sound() {
+    assert!(sound_ext_ok("a.mp3") && sound_ext_ok("a.mp4") && !media_ext_ok("a.mp3") && !sound_ext_ok("a.txt"));
   }
 
   #[test]

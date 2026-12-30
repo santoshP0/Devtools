@@ -10,24 +10,13 @@ import 'highlight.js/styles/atom-one-dark.css'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import DOMPurify from 'dompurify'
-import mermaid from 'mermaid'
 import { isTauri } from '@tauri-apps/api/core'
+import { useNavigate } from 'react-router-dom'
 import { useToast } from '../components/Toast'
+import { useIsDark } from '../hooks/useIsDark'
+import { renderMermaid, cachedMermaid, isBareMermaid } from '../lib/mermaid'
 import { isMarkdownFile } from '../lib/fileValidation'
 import { pickNativeFile, MARKDOWN_EXTENSIONS } from '../lib/fileDialog'
-
-/* ─── Mermaid init ─── */
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'neutral',
-  securityLevel: 'loose',
-  fontFamily: 'var(--font-sans)',
-  htmlLabels: false,
-  flowchart: {
-    htmlLabels: false,
-    useMaxWidth: true,
-  },
-})
 
 /* ─── Marked config ─── */
 
@@ -287,6 +276,8 @@ export default function MarkdownPreview() {
   const [view, setView] = useState<'split' | 'editor' | 'preview'>('split')
   const [fileName, setFileName] = useState<string | null>(null)
   const { show } = useToast()
+  const isDark = useIsDark()
+  const navigate = useNavigate()
 
   // Desktop: Finder drag-drop and "Open with DevToolbox" on a .md file.
   const loadFile = async (file: File) => {
@@ -333,7 +324,7 @@ export default function MarkdownPreview() {
     mermaidSource.clear()
     const { frontmatter, body } = stripFrontmatter(markdown)
 
-    let raw = marked(body) as string
+    let raw = marked(isBareMermaid(body) ? `\`\`\`mermaid\n${body}\n\`\`\`` : body) as string
     raw = renderMath(raw)
 
     // Prepend frontmatter table
@@ -345,42 +336,39 @@ export default function MarkdownPreview() {
     setSanitizedHtml(sanitized)
   }, [markdown])
 
-  // Render mermaid diagrams after HTML update
+  // Draw the diagrams once the HTML is in the page. `view` matters: switching
+  // panes mounts a fresh preview that holds only the diagram source again.
   useEffect(() => {
     if (!previewRef.current) return
-    let isCancelled = false
-    const blocks = Array.from(previewRef.current.querySelectorAll('.mermaid-block'))
+    let cancelled = false
 
-    const renderDiagrams = async () => {
-      for (const el of blocks) {
-        if (isCancelled) break
-        const id = el.getAttribute('data-mermaid-id') || ''
-        const code = mermaidSource.get(id) ?? el.textContent ?? ''
-        if (!code.trim() || el.querySelector('svg')) continue
-        try {
-          const renderId = `m-${Math.random().toString(36).slice(2, 9)}`
-          const { svg } = await mermaid.render(renderId, code)
-          if (!isCancelled) {
-            el.innerHTML = svg
-          }
-        } catch (err) {
-          if (!isCancelled) {
-            const msg = err instanceof Error ? err.message : String(err)
-            el.textContent = ''
-            const pre = document.createElement('pre')
-            pre.style.cssText = 'color:#f87171;font-size:12px;white-space:pre-wrap'
-            pre.textContent = `Mermaid error: ${msg}`
-            el.appendChild(pre)
-          }
-        }
-      }
+    const fill = (el: Element, svg: string, code: string) => {
+      el.innerHTML = svg
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.className = 'copy-btn mermaid-edit'
+      edit.textContent = 'Edit diagram'
+      edit.onclick = () => navigate('/mermaid-editor', { state: { code } })
+      el.appendChild(edit)
     }
 
-    renderDiagrams()
-    return () => {
-      isCancelled = true
+    for (const el of previewRef.current.querySelectorAll('.mermaid-block')) {
+      const code = mermaidSource.get(el.getAttribute('data-mermaid-id') || '') ?? ''
+      if (!code.trim()) continue
+      const ready = cachedMermaid(code, isDark)
+      if (ready) { fill(el, ready, code); continue }   // unchanged diagram: no flicker while typing
+      renderMermaid(code, isDark)
+        .then(svg => { if (!cancelled) fill(el, svg, code) })
+        .catch(err => {
+          if (cancelled) return
+          const pre = document.createElement('pre')
+          pre.style.cssText = 'color:#f87171;font-size:12px;white-space:pre-wrap'
+          pre.textContent = `Mermaid error: ${err instanceof Error ? err.message : String(err)}`
+          el.replaceChildren(pre)
+        })
     }
-  }, [sanitizedHtml])
+    return () => { cancelled = true }
+  }, [sanitizedHtml, view, isDark, navigate])
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 

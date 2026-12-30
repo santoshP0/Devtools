@@ -64,6 +64,7 @@ const PasswordGenerator = lazy(() => import('./pages/PasswordGenerator'))
 const ImageCompressor = lazy(() => import('./pages/ImageCompressor'))
 const MediaCompressor = lazy(() => import('./pages/MediaCompressor'))
 const VideoToGif = lazy(() => import('./pages/VideoToGif'))
+const VideoDownloader = lazy(() => import('./pages/VideoDownloader'))
 const VideoEditor = lazy(() => import('./pages/VideoEditor'))
 const QrGenerator = lazy(() => import('./pages/QrGenerator'))
 const UuidGenerator = lazy(() => import('./pages/UuidGenerator'))
@@ -73,6 +74,7 @@ const KeyframeBuilder = lazy(() => import('./pages/KeyframeBuilder'))
 const JsSandbox = lazy(() => import('./pages/JsSandbox'))
 const TextCase = lazy(() => import('./pages/TextCase'))
 const MarkdownPreview = lazy(() => import('./pages/MarkdownPreview'))
+const MermaidEditor = lazy(() => import('./pages/MermaidEditor'))
 const RegexTester = lazy(() => import('./pages/RegexTester'))
 // lazy: pulls in Monaco (~2MB) — keep it out of the main bundle
 const DiffChecker = lazy(() => import('./pages/DiffChecker'))
@@ -289,12 +291,14 @@ export default function App() {
             <Route path="/image-compressor"    element={<ImageCompressor />} />
             <Route path="/media-compressor"    element={<MediaCompressor />} />
             <Route path="/video-to-gif"        element={<VideoToGif />} />
+            <Route path="/video-downloader"    element={<VideoDownloader />} />
             <Route path="/video-editor"        element={<VideoEditor />} />
             <Route path="/qr-generator"        element={<QrGenerator />} />
             <Route path="/uuid-generator"      element={<UuidGenerator />} />
             <Route path="/word-counter"        element={<WordCounter />} />
             <Route path="/text-case"           element={<TextCase />} />
             <Route path="/markdown-preview"    element={<MarkdownPreview />} />
+            <Route path="/mermaid-editor"      element={<MermaidEditor />} />
             <Route path="/regex-tester"        element={<RegexTester />} />
             <Route path="/diff-checker"        element={<DiffChecker />} />
             <Route path="/color-converter"     element={<ColorConverter />} />
